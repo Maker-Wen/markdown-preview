@@ -30,6 +30,6 @@ codex plugin add markdown-preview@markdown-preview-marketplace
 
 ## 分发信息
 
-版本：`0.1.0+marketplace.31d630398512c055` · [源码与文档](https://github.com/Maker-Wen/markdown-preview/tree/6b8b28dd988bd6ab4435e7dca33ca55d555d6ed1)
+版本：`0.1.0+marketplace.6dd81000461cd0cc` · [源码与文档](https://github.com/Maker-Wen/markdown-preview/tree/5f51a840c98097e949eb4934abfec87857e2f149)
 
 包含预览运行依赖及上游许可证材料。
