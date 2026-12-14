@@ -30,6 +30,45 @@ async function localFile(file, root) {
 // The callback is process-wide: keep it independent of the active document.
 utility.useExternalAddFileProtocolFunction(file => pathToFileURL(file).href);
 
+// Split only the delimiters out of HTML blocks. Markdown-it still parses the
+// body, so a closing tag inside a code fence is never a delimiter.
+function detailsBlock(state, start, end, silent) {
+  if (silent || state.level !== 0 || state.sCount[start] >= 4) return false;
+  const offset = state.bMarks[start] + state.tShift[start];
+  if (state.src[offset] !== '<') return false;
+  let line = state.src.slice(offset, state.eMarks[start]).trimEnd();
+  let next = start + 1;
+  if (/^<details>$/i.test(line)) {
+    const summary = state.skipEmptyLines(next);
+    if (summary >= end || state.sCount[summary] >= 4) return false;
+    line += state.src.slice(state.bMarks[summary], state.eMarks[summary]).trim();
+    next = summary + 1;
+  }
+  const title = line.match(/^<details>\s*<summary>(.+)<\/summary>$/i)?.[1].trim();
+  const pending = state.readerDetails;
+  if (!title && !(pending && /^<\/details>$/i.test(line))) return false;
+
+  // Keep unmatched or nested markers on the normal escaped HTML path.
+  const token = state.push('html_block', '', 0);
+  token.map = [start, next];
+  token.content = state.getLines(start, next, state.blkIndent, true);
+  state.line = next;
+  if (!pending) {
+    state.readerDetails = { opening: token, title, depth: 1 };
+  } else if (title) {
+    pending.depth++;
+    pending.opening = null;
+  } else if (--pending.depth === 0) {
+    state.readerDetails = null;
+    if (pending.opening) {
+      pending.opening.type = 'reader_details_open';
+      pending.opening.content = pending.title;
+      token.type = 'reader_details_close';
+    }
+  }
+  return true;
+}
+
 async function notebookFor(root) {
   if (notebooks.has(root)) return notebooks.get(root);
   const deny = async () => { throw new Error('文档预览只读。'); };
@@ -60,6 +99,10 @@ async function notebookFor(root) {
     // The context belongs to this render, even when the cached notebook renders concurrently.
     return renderMarkdown.call(this, text.replaceAll(renderContext.getStore(), ''), options);
   };
+  notebook.md.block.ruler.before('html_block', 'reader-details', detailsBlock);
+  notebook.md.renderer.rules.reader_details_open = (tokens, i) =>
+    '<details><summary>' + escape(tokens[i].content) + '</summary>\n';
+  notebook.md.renderer.rules.reader_details_close = () => '</details>\n';
   const validateLink = notebook.md.validateLink;
   notebook.md.validateLink = href => /^file:\/\/(?:\/|localhost\/)/i.test(href) || validateLink(href);
   const linkOpen = notebook.md.renderer.rules.link_open;
@@ -117,7 +160,7 @@ async function render(file, text) {
         .text(`[${$(img).attr('alt') || '图片'}：${reason}]`));
     }
   }
-  // Only generated Markdown/KaTeX markup reaches the widget. Authored HTML is escaped above.
+  // Only generated markup reaches the widget. Authored HTML is escaped above.
   $('script,iframe,object,embed,form,base,link,meta').remove();
   for (const element of $('*').toArray()) {
     for (const key of Object.keys(element.attribs || {})) {

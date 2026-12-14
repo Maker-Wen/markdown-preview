@@ -314,6 +314,37 @@ const markdown = (title, marker) => '# ' + title + '\n\n' + marker + '\n\n'
       return { capabilityChecked: true, readableFailure: true, noToolCalls: true };
     });
 
+    await check('Native details work by mouse and keyboard in the embedded reader and HTTP page', async () => {
+      const text = '# 折叠块\n\n<details>\n<summary>查看运行日志</summary>\n\n**构建通过**\n\n## 日志末尾\n\n</details>';
+      const document = await openDocument('details', text);
+      const checkDetails = async reader => {
+        const summary = reader.locator('#content details > summary');
+        const body = reader.locator('#content details strong');
+        assert.equal(await summary.count(), 1);
+        assert.equal(await summary.innerText(), '查看运行日志');
+        assert.equal(await body.textContent(), '构建通过');
+        assert.equal(await body.isVisible(), false);
+        await summary.click();
+        assert.equal(await body.isVisible(), true);
+        await summary.click();
+        assert.equal(await body.isVisible(), false);
+        await summary.press('Enter');
+        assert.equal(await body.isVisible(), true);
+        await summary.press('Space');
+        assert.equal(await body.isVisible(), false);
+        await reader.locator('#toc a').filter({ hasText: '日志末尾' }).click();
+        assert.equal(await reader.locator('#content details h2').isVisible(), true);
+        assert.equal(await reader.locator('#source').textContent(), text);
+      };
+      await withViewer(document, {}, async ({ host, frame, session }) => {
+        await checkDetails(frame);
+        await frame.locator('#open-browser').click();
+        await waitForOpened(host, frame);
+        await withBrowserPage(session.urls[0], ({ page }) => checkDetails(page));
+      });
+      return { embedded: true, loopbackPage: true, mouse: true, enter: true, space: true, tocNavigation: true };
+    });
+
     await check('The actual HTTP page renders formulas, diagrams, highlighted code, and navigable headings', async () => {
       const document = await openDocument('http-rendering', markdown('HTTP rendering title', 'HTTP_RENDERING'));
       await withViewer(document, {}, async ({ host, frame, session }) => {

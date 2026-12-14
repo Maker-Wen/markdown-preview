@@ -118,6 +118,7 @@
       }
 
       body > header > .reader-actions > button:focus-visible,
+      article#content summary:focus-visible,
       a:focus-visible {
         outline: 2px solid var(--accent);
         outline-offset: 2px;
@@ -280,9 +281,14 @@
       }
 
       article#content p,
+      article#content details,
       article#content ul,
       article#content ol {
         margin: 0 0 1em;
+      }
+
+      article#content summary {
+        cursor: pointer;
       }
 
       article#content ul,
