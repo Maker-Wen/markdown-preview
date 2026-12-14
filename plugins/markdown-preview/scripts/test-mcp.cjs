@@ -90,6 +90,41 @@ const { readRegularFile } = require('./files.cjs');
         'Image URL must resolve to the exact filename: ' + name);
     }
     assert.equal((await render(file, '')).html.trim(), '');
+    const summary = '日志 **v1** & 1 < 2 <img src="escape.svg">';
+    const folded = await render(realFile, [
+      '<details>', '<summary>' + summary + '</summary>', '',
+      '## 结果', '', '- **成功**', '- [文档](./other.md)', '',
+      fence + 'html', '</details>', fence, '',
+      '<script>hidden()</script>', '', '![越界](escape.svg)', '',
+      '</details>', '<details><summary>补充</summary>', '*说明*', '</details>', '后文'
+    ].join('\r\n'));
+    const blocks = cheerio.load(folded.html);
+    assert.deepEqual(blocks('details > summary').map((_, node) => blocks(node).text()).get(),
+      [summary, '补充']);
+    assert.equal(blocks('summary *').length, 0);
+    assert.equal(blocks('details li strong').text(), '成功');
+    assert.equal(blocks('details li a').attr('data-file-path'), path.join(path.dirname(realFile), 'other.md'));
+    assert.equal(blocks('details pre code').text(), '</details>\n');
+    assert.equal(blocks('details em').text(), '说明');
+    assert.equal(blocks('body > p').last().text(), '后文');
+    assert.match(folded.toc, /结果/);
+    assert.match(blocks('details').text(), /<script>hidden\(\)<\/script>/);
+    assert.match(blocks('details .image-unavailable').text(), /资源链接指向当前文档目录之外/);
+    assert.equal(blocks('script,img,[open]').length, 0);
+    const example = '<details>\n<summary>示例</summary>\n\n内容\n\n</details>';
+    for (const source of [
+      fence + 'html\n' + example + '\n' + fence,
+      example.replace(/^/gm, '    '),
+      example.replace('<details>', '<details open ontoggle="hidden()">'),
+      example.replace('<summary>', '<summary style="color:red">'),
+      example.replace('内容', example),
+      example.replace('</details>', ''),
+      '<details>\n\n没有标题\n\n</details>'
+    ]) {
+      const literal = cheerio.load((await render(realFile, source)).html);
+      assert.equal(literal('details,summary,[ontoggle]').length, 0, source);
+      assert.match(literal.text(), /<details/);
+    }
     const importedFile = path.join(docs, 'comment-import.md');
     await fs.writeFile(importedFile, '# COMMENT_IMPORT_SENTINEL');
     const realImportedFile = await fs.realpath(importedFile);
@@ -116,7 +151,8 @@ const { readRegularFile } = require('./files.cjs');
         for (const source of [
           '<!-- @import "' + target + '" -->',
           '<!--\n@import "' + target + '"\n-->',
-          '> <!-- @import "' + target + '" -->'
+          '> <!-- @import "' + target + '" -->',
+          '<details>\n<summary>导入</summary>\n\n<!-- @import "' + target + '" -->\n\n</details>'
         ]) commentResults.push(await render(realFile, source));
       }
     } finally {
@@ -303,6 +339,6 @@ const { readRegularFile } = require('./files.cjs');
       assert.equal(fifoImage('img').length, 0);
       assert.match(fifoImage('.image-unavailable').text(), /普通文件/);
     }
-    console.log('PASS: MCP registration + bundled UI, Markdown/TOC/KaTeX/Mermaid/highlight, literal code and concurrent render isolation, local images and links, escaped HTML/import including comment file/HTTP imports, image boundary, reread/isolation, refresh/browser host-context checks, regular-file/FIFO checks and documents/images above the former limits.');
+    console.log('PASS: MCP registration + bundled UI, Markdown/TOC/KaTeX/Mermaid/highlight, native details with literal summaries, literal code and concurrent render isolation, local images and links, escaped HTML/import including comment file/HTTP imports, image boundary, reread/isolation, refresh/browser host-context checks, regular-file/FIFO checks and documents/images above the former limits.');
   } finally { await client.close(); await fs.rm(dir, { recursive: true, force: true }); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

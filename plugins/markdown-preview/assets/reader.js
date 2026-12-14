@@ -294,6 +294,8 @@ window.initializeReader = function initializeReader({ nodes, host, mermaid }) {
         const id = decodeURIComponent(href.slice(1));
         const heading = $('content').querySelector('[id="' + CSS.escape(id) + '"]');
         if (!heading) throw new Error('没有找到链接指向的标题。');
+        const details = heading.closest('details');
+        if (details) details.open = true;
         heading.scrollIntoView({ block: 'start' });
       } else {
         await host.openLink(href);
