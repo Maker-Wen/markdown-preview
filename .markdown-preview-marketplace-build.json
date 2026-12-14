@@ -4,7 +4,7 @@
   "root": ".",
   "sourceVersion": "0.1.0",
   "baseVersion": "0.1.0",
-  "contentHash": "1ccb052d87279c1b0b9b4cd30cfe1dbdc2bd5c395b936ef75c59c81c843ee7d8",
-  "version": "0.1.0+marketplace.1ccb052d87279c1b",
-  "sourceCommit": "ea5423284d4e8df666f3518a6a039a566c383779"
+  "contentHash": "31d630398512c055cdb2d5616edbbec5edf2742ed5b6a6976f59fa37bcbb426f",
+  "version": "0.1.0+marketplace.31d630398512c055",
+  "sourceCommit": "6b8b28dd988bd6ab4435e7dca33ca55d555d6ed1"
 }
