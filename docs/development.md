@@ -78,7 +78,17 @@ PowerShell 远程安装器测试使用本地 ZIP 和网络夹具，需要 `pwsh`
 
 服务入口校验宿主文件上下文后，将已授权文档交给文档监听 module。该 module 统一读取、渲染和组装文档快照；浏览器首次打开和监听过期后的重开也使用同一个 `open` interface。首次打开仍先显示一次读取的内容，首轮刷新追上读取或渲染期间的保存。领域词汇见 [GLOSSARY.md](../GLOSSARY.md)。
 
-阅读页通过 `initializeReader({ nodes, host, mermaid })` 启动 reader module。`nodes` 在文档标题进入页面前捕获；`host` 沿用宿主和浏览器两个通信 adapter。当前文档、版本接收、监听重连与异步图表完成规则由 module 私有管理。主题变化只重画当前文档；`pagehide` 暂停监听并使未完成的图表任务失效，`pageshow` 恢复监听并补绘阅读模式下的图表，不重建正文 DOM。源码模式保持当前内容和位置，返回阅读时再绘制图表。切换源码视图会使旧图表任务的错误和滚动恢复失效。reader 与图表、样式一起内联到页面，保持独立 HTML 无额外资源请求。
+阅读页通过 `initializeReader({ nodes, host, mermaid })` 启动 reader module。`nodes` 在文档标题进入页面前捕获；`host` 沿用宿主和浏览器两个通信 adapter。当前文档、版本接收、监听重连与异步图表完成规则由 module 私有管理。主题变化只重画当前文档的 Mermaid 图表，保留折叠块和键盘焦点。`pagehide` 暂停监听并使未完成的图表任务失效，`pageshow` 恢复监听并补绘阅读模式下的图表，不重建正文 DOM。源码模式保持当前内容和位置，返回阅读时再绘制图表。切换源码视图会使旧图表任务的错误和滚动恢复失效。reader 与图表、样式一起内联到页面，保持独立 HTML 无额外资源请求。
+
+折叠块由 Markdown-it 的块规则逐层配对，只有成功配对且标题有效的标记才生成原生 `details`。阅读页在替换正文前记录阅读位置。`createDisclosureState` 记录源码中默认展开的块，刷新时按父级和唯一标题恢复开合状态及折叠标题焦点，并返回本次刷新的新旧块对应表。恢复焦点时使用 `preventScroll`，滚动位置由 `createReadingPosition` 统一处理。
+
+定位先在原折叠块内查找，块无法对应时才扩大到全文。Crossnote 会给标题自动编号。渲染器根据原始行确认手写 ID，只给全文唯一的手写 ID 标记 `data-reader-fixed-id`。保存前后都有此标记且 ID 相同的标题优先匹配。其余标题、段落、列表项、代码块或表格行按同类型且前后均唯一的文字匹配，重复标题还会结合相邻正文判断。若目标已收起，刷新只定位到可见的折叠标题，用户点击目录或链接时才展开目标路径。
+
+阅读页在正文上捕获原生 `toggle` 事件。图表的所有外层折叠块都展开时才交给 Mermaid。提交绘制前保留源码节点副本，避免连续展开多层时重复绘制。切换主题时用副本替换旧图，仍处于收起状态的图表会等到下次展开时使用新主题绘制。
+
+刷新和跳转共用一次可取消的定位。刷新先还原阅读位置，目录和页内链接则立即滚动到标题。定位时记录实际滚动距离，暂时关闭浏览器的自动滚动锚定。跳转既等新展开的图表，也等已经开始绘制的图表。绘制完成时只在目标标题已超出视野时补一次跳转。用户滚动会取消定位，下一次跳转会替换上一次请求。旧请求结束时不能覆盖新位置或提前结束新请求。
+
+可用[三层报告](../plugins/markdown-preview/tests/fixtures/disclosures.md)复现。在插件目录执行 `npm test` 检查渲染与异常输入，`npm run test:styles` 检查图表重绘期间的滚动和静止阅读，`npm run test:open-browser` 在模拟宿主和本机 HTTP 页面检查交互、双窗口及保存刷新。
 
 两个 adapter 通过同步 `connect(onDocument, onAppearance)` interface 提供初始文档快照与后续输入，返回 `{ initialDocument, tocVisible, initialAppearance, surface }` 中适用的字段。宿主 adapter 先绑定通知再读取初始值，并将读取失败作为 `Error` 值交给 reader。它在连接时异步启动 MCP Apps 初始化，保留 `hostContext` 并接收其变更；可选样式握手不阻塞文档，能力调用复用同一次初始化。浏览器 adapter 提供快照、目录设置和 `browser` surface，继续使用系统主题。每页初始化一次，页面暂停期间仍接收宿主输入；目录设置优先于本地存储。是否提供 `openBrowser` 操作决定浏览器入口是否显示。
 

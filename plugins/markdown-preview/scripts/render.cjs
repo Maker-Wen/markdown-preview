@@ -30,41 +30,61 @@ async function localFile(file, root) {
 // The callback is process-wide: keep it independent of the active document.
 utility.useExternalAddFileProtocolFunction(file => pathToFileURL(file).href);
 
+// Read one opening tag, consuming quoted values as a unit. Only the presence
+// of a real open attribute survives; no author-supplied markup is forwarded.
+function readTag(line, tag) {
+  if (line.slice(0, tag.length + 1).toLowerCase() !== '<' + tag) return null;
+  const part = /[ \t]*>|[ \t]+([a-z_:][\w:.-]*)(?:[ \t]*=[ \t]*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+))?/iy;
+  part.lastIndex = tag.length + 1;
+  let open = false;
+  let match;
+  while ((match = part.exec(line))) {
+    if (!match[1]) return { open, rest: line.slice(part.lastIndex).trim() };
+    if (match[1].toLowerCase() === 'open') open = true;
+  }
+  return null;
+}
+
 // Split only the delimiters out of HTML blocks. Markdown-it still parses the
 // body, so a closing tag inside a code fence is never a delimiter.
 function detailsBlock(state, start, end, silent) {
   if (silent || state.level !== 0 || state.sCount[start] >= 4) return false;
   const offset = state.bMarks[start] + state.tShift[start];
   if (state.src[offset] !== '<') return false;
-  let line = state.src.slice(offset, state.eMarks[start]).trimEnd();
+  const line = state.src.slice(offset, state.eMarks[start]).trimEnd();
+  const details = readTag(line, 'details');
+  if (!details && !/^<\/details>$/i.test(line)) return false;
   let next = start + 1;
-  if (/^<details>$/i.test(line)) {
-    const summary = state.skipEmptyLines(next);
-    if (summary >= end || state.sCount[summary] >= 4) return false;
-    line += state.src.slice(state.bMarks[summary], state.eMarks[summary]).trim();
-    next = summary + 1;
+  let title;
+  if (details) {
+    const row = details.rest ? start : state.skipEmptyLines(next);
+    if (row < end && state.sCount[row] < 4) {
+      const heading = details.rest || state.src.slice(state.bMarks[row], state.eMarks[row]).trim();
+      const summary = readTag(heading, 'summary');
+      if (summary && /<\/summary>$/i.test(summary.rest)) {
+        title = summary.rest.slice(0, -'</summary>'.length).trim();
+        next = row + 1;
+      }
+    }
   }
-  const title = line.match(/^<details>\s*<summary>(.+)<\/summary>$/i)?.[1].trim();
-  const pending = state.readerDetails;
-  if (!title && !(pending && /^<\/details>$/i.test(line))) return false;
 
-  // Keep unmatched or nested markers on the normal escaped HTML path.
+  // Start escaped and promote only a matched pair. An unclosed parent
+  // must not invalidate an independent pair further down the document.
+  const stack = state.readerDetails ??= [];
   const token = state.push('html_block', '', 0);
   token.map = [start, next];
   token.content = state.getLines(start, next, state.blkIndent, true);
   state.line = next;
-  if (!pending) {
-    state.readerDetails = { opening: token, title, depth: 1 };
-  } else if (title) {
-    pending.depth++;
-    pending.opening = null;
-  } else if (--pending.depth === 0) {
-    state.readerDetails = null;
-    if (pending.opening) {
-      pending.opening.type = 'reader_details_open';
-      pending.opening.content = pending.title;
-      token.type = 'reader_details_close';
-    }
+  if (details) {
+    stack.push({ opening: token, title, open: details.open });
+  } else if (stack.length) {
+    const { opening, title, open } = stack.pop();
+    // A titleless block owns its closing marker, even inside a valid parent.
+    if (!title) return true;
+    opening.type = 'reader_details_open';
+    opening.meta = { open };
+    opening.content = title;
+    token.type = 'reader_details_close';
   }
   return true;
 }
@@ -101,7 +121,8 @@ async function notebookFor(root) {
   };
   notebook.md.block.ruler.before('html_block', 'reader-details', detailsBlock);
   notebook.md.renderer.rules.reader_details_open = (tokens, i) =>
-    '<details><summary>' + escape(tokens[i].content) + '</summary>\n';
+    (tokens[i].meta.open ? '<details open>' : '<details>') +
+    '<summary>' + escape(tokens[i].content) + '</summary>\n';
   notebook.md.renderer.rules.reader_details_close = () => '</details>\n';
   const validateLink = notebook.md.validateLink;
   notebook.md.validateLink = href => /^file:\/\/(?:\/|localhost\/)/i.test(href) || validateLink(href);
@@ -127,6 +148,16 @@ async function notebookFor(root) {
   };
   notebooks.set(root, notebook);
   return notebook;
+}
+
+// Crossnote emits the same HTML id for an authored anchor and an automatic slug.
+// Only trust an ID confirmed by the original heading's trailing attributes.
+function hasExplicitId(line, id) {
+  const attributes = line?.match(/\{([^{}]*)\}\s*$/)?.[1];
+  if (!attributes) return false;
+  const fields = attributes.match(/(?:[^\s,"']+|"[^"]*"|'[^']*')+/g);
+  return fields?.some(field => field === '#' + id || field === 'id=' + id
+    || field === 'id="' + id + '"' || field === "id='" + id + "'");
 }
 
 async function render(file, text) {
@@ -162,9 +193,12 @@ async function render(file, text) {
   }
   // Only generated markup reaches the widget. Authored HTML is escaped above.
   $('script,iframe,object,embed,form,base,link,meta').remove();
+  const idCounts = new Map();
   for (const element of $('*').toArray()) {
+    const id = element.attribs.id;
+    if (id) idCounts.set(id, (idCounts.get(id) || 0) + 1);
     for (const key of Object.keys(element.attribs || {})) {
-      if (/^on/i.test(key) || key === 'srcdoc') $(element).removeAttr(key);
+      if (/^on/i.test(key) || key === 'srcdoc' || key === 'data-reader-fixed-id') $(element).removeAttr(key);
     }
   }
   for (const a of $('a[href]').toArray()) {
@@ -192,9 +226,12 @@ async function render(file, text) {
   }
   // Crossnote's tocHTML includes raw heading HTML. Build link labels as text instead.
   const toc = $('<div class="md-toc"></div>');
+  const lines = text.split('\n');
   for (const heading of $('h1,h2,h3,h4,h5,h6').toArray()) {
     const id = $(heading).attr('id');
     if (!id) continue;
+    const line = lines[Number($(heading).attr('data-source-line')) - 1];
+    if (idCounts.get(id) === 1 && hasExplicitId(line, id)) $(heading).attr('data-reader-fixed-id', '');
     toc.append($('<a class="md-toc-link"></a>').attr('href', '#' + encodeURIComponent(id))
       .attr('style', 'display:block;padding-left:' + (Number(heading.tagName.slice(1)) - 1) * 12 + 'px')
       .text($(heading).text()));
