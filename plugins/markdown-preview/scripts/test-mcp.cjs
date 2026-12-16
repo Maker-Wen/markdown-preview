@@ -112,12 +112,52 @@ const { readRegularFile } = require('./files.cjs');
     assert.match(blocks('details .image-unavailable').text(), /资源链接指向当前文档目录之外/);
     assert.equal(blocks('script,img,[open]').length, 0);
     const example = '<details>\n<summary>示例</summary>\n\n内容\n\n</details>';
+    for (const [attributes, expanded] of [
+      ['open', true], ['open=""', true], ['open="open"', true], ['open="false"', true],
+      ['class="log" OPEN = false ontoggle="hidden()"', true],
+      ['data-open title="open > x" style="color:red" id="log" name="logs"', false],
+    ]) {
+      const source = `<details ${attributes}><summary style="color:red" onclick="hidden()">${summary}</summary>\n内容\n</details>`;
+      const view = cheerio.load((await render(realFile, source)).html);
+      assert.equal(view('details > summary').text(), summary, attributes);
+      assert.deepEqual(Object.keys(view('details').attr()), expanded ? ['open'] : []);
+      assert.deepEqual(Object.keys(view('summary').attr()), []);
+      assert.equal(view('summary *').length, 0);
+    }
+    const report = await fs.readFile(path.join(__dirname, '../tests/fixtures/disclosures.md'), 'utf8');
+    const nested = await render(realFile, report);
+    const tree = cheerio.load(nested.html);
+    assert.deepEqual(tree('details > summary').map((_, el) => tree(el).text()).get(),
+      ['构建报告', '测试日志', '超时记录', '打包日志']);
+    assert.equal(tree('details[open]').length, 1);
+    assert.equal(tree('body > details[open] > details').length, 2);
+    assert.equal(tree('details > details > details > h2').attr('id'), '失败原因');
+    assert.equal(cheerio.load(nested.toc)('a').text().trim(), '失败原因');
+    const codeInLog = cheerio.load((await render(realFile, report.replace('## 失败原因', [
+      '`</details>`', '', '    </details>', '', fence + 'html', '</details>', fence, '', '## 失败原因'
+    ].join('\n')))).html);
+    assert.equal(codeInLog('details details details pre').length, 2);
+    assert.equal(codeInLog('details details details p > code').first().text(), '</details>');
+    assert.equal(codeInLog('details details details h2').attr('id'), '失败原因');
+    for (const inner of ['<details>\n<summary>  </summary>', '<details open>', '<details><summary></summary>']) {
+      const invalid = cheerio.load((await render(realFile, [
+        '<details>', '<summary>外层</summary>', '', inner, '', '内文', '', '</details>', '',
+        '日志结束', '', '</details>', '后文'
+      ].join('\n'))).html);
+      assert.equal(invalid('summary').text(), '外层');
+      assert.match(invalid('details').text(), /<details.*<\/details>.*日志结束/s);
+      assert.equal(invalid('body > p').text(), '后文');
+    }
+    const recovered = cheerio.load((await render(realFile,
+      '</details>\n<details><summary>未闭合</summary>\n## 后续标题\n\n' + example)).html);
+    assert.match(recovered('body').text(), /<\/details>\s*<details><summary>未闭合<\/summary>/);
+    assert.equal(recovered('body > h2').text().trim(), '后续标题');
+    assert.equal(recovered('body > details > summary').text(), '示例');
     for (const source of [
       fence + 'html\n' + example + '\n' + fence,
       example.replace(/^/gm, '    '),
-      example.replace('<details>', '<details open ontoggle="hidden()">'),
-      example.replace('<summary>', '<summary style="color:red">'),
-      example.replace('内容', example),
+      example.replace(/^/gm, '> '),
+      '- ' + example.replaceAll('\n', '\n  '),
       example.replace('</details>', ''),
       '<details>\n\n没有标题\n\n</details>'
     ]) {

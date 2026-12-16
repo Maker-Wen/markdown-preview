@@ -154,6 +154,34 @@ const markdown = (title, marker) => '# ' + title + '\n\n' + marker + '\n\n'
     } finally { await context.close(); }
   };
 
+  const withReport = async (name, run) => {
+    const sample = (await fs.readFile(path.join(__dirname, '../tests/fixtures/disclosures.md'), 'utf8')).replaceAll('\r\n', '\n');
+    let text = '# 验收\n\n[定位原因](#失败原因)\n\n' + '前文段落\n\n'.repeat(40)
+      + sample + '\n[查看详情](#不存在)\n\n' + '后文段落\n\n'.repeat(40);
+    const document = await openDocument(name, text);
+    await withViewer(document, {}, async ({ host, frame, session }) => {
+      await frame.locator('#open-browser').click();
+      await waitForOpened(host, frame);
+      await withBrowserPage(session.urls[0], async ({ page }) => {
+        const save = async next => {
+          text = next;
+          await fs.writeFile(document.file, text);
+          await Promise.all([frame, page].map(reader => reader.waitForFunction(
+            expected => document.getElementById('source').textContent === expected, text, { timeout })));
+        };
+        await run({ frame, page, text, save });
+      });
+    });
+    assert.equal(await fs.readFile(document.file, 'utf8'), text);
+  };
+
+  const openTitles = reader => reader.locator('#content details[open] > summary').allTextContents();
+  const summary = (reader, name) => reader.locator('#content summary').filter({ hasText: name });
+  const inView = locator => locator.evaluate(el => {
+    const rect = el.getBoundingClientRect(), pane = document.getElementById('main').getBoundingClientRect();
+    return el.checkVisibility() && rect.height > 0 && rect.top >= pane.top && rect.bottom <= pane.bottom;
+  });
+
   try {
     await client.connect(transport);
     assert.ok((await client.listTools()).tools.some(tool => tool.name === openTool));
@@ -343,6 +371,449 @@ const markdown = (title, marker) => '# ' + title + '\n\n' + marker + '\n\n'
         await withBrowserPage(session.urls[0], ({ page }) => checkDetails(page));
       });
       return { embedded: true, loopbackPage: true, mouse: true, enter: true, space: true, tocNavigation: true };
+    });
+
+    await check('Nested report links reveal the full path and preserve both open and closed siblings', async () => {
+      await withReport('nested-links', async ({ frame, page }) => {
+        for (const reader of [frame, page]) {
+          const target = reader.locator('#content h2');
+          const report = summary(reader, '构建报告');
+          const logs = summary(reader, '测试日志');
+          const packageLogs = summary(reader, '打包日志');
+          const toc = reader.locator('#toc a').filter({ hasText: '失败原因' });
+          assert.deepEqual(await openTitles(reader), ['构建报告']);
+          assert.equal(await target.isVisible(), false);
+          await report.click();
+          await toc.click();
+          assert.deepEqual(await openTitles(reader), ['构建报告', '测试日志', '超时记录']);
+          assert.ok(await inView(target));
+          const top = await target.evaluate(el => el.getBoundingClientRect().top);
+          await reader.locator('#content a').filter({ hasText: '查看详情' }).click();
+          assert.deepEqual(await openTitles(reader), ['构建报告', '测试日志', '超时记录']);
+          assert.match(await reader.locator('#error').innerText(), /没有找到/);
+          assert.ok(await inView(reader.locator('#error')), 'Error must be visible without scrolling to the top');
+          assert.equal(await target.evaluate(el => el.getBoundingClientRect().top), top);
+          await summary(reader, '超时记录').click();
+          await logs.click();
+          await packageLogs.click();
+          await report.click();
+          await reader.locator('#content a').filter({ hasText: '定位原因' }).click();
+          assert.deepEqual(await openTitles(reader), ['构建报告', '测试日志', '超时记录', '打包日志']);
+          assert.ok(await inView(target));
+          await report.click();
+          await reader.locator('#toggle-source').click();
+          await toc.click();
+          assert.equal(await reader.locator('#source').isVisible(), false);
+          assert.ok(await inView(target));
+        }
+      });
+      return { embedded: true, loopbackPage: true, toc: true, source: true, inlineLink: true };
+    });
+
+    await check('Nested summaries show their depth and hidden controls leave the tab order', async () => {
+      await withReport('report-keyboard', async ({ frame, page }) => {
+        for (const reader of [frame, page]) {
+          const parent = summary(reader, '测试日志');
+          const child = summary(reader, '超时记录');
+          const sibling = summary(reader, '打包日志');
+          const focused = target => target.evaluate(el => el.matches(':focus-visible')
+            && getComputedStyle(el).outlineStyle !== 'none');
+          await summary(reader, '构建报告').press('Tab');
+          assert.ok(await focused(parent));
+          await parent.press('Enter');
+          assert.ok(await focused(parent));
+          await parent.press('Tab');
+          assert.ok(await focused(child));
+          await child.press('Space');
+          assert.ok(await focused(child));
+          assert.deepEqual(await openTitles(reader), ['构建报告', '测试日志', '超时记录']);
+          const [rootX, parentX, childX, siblingX] = await reader.locator('#content summary')
+            .evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().left));
+          assert.ok(rootX < parentX && parentX < childX && parentX === siblingX);
+          await parent.press('Space');
+          assert.equal(await child.isVisible(), false);
+          await parent.press('Tab');
+          assert.ok(await focused(sibling));
+          await parent.press('Enter');
+          assert.equal(await reader.locator('#content h2').isVisible(), true);
+        }
+      });
+      return { keyboard: true, visibleFocus: true, independentNesting: true };
+    });
+
+    await check('Saving keeps keyboard focus on the same visible summary', async () => {
+      await withReport('report-keyboard-save', async ({ frame, page, text, save }) => {
+        const windows = [[frame, frame.page().keyboard], [page, page.keyboard]];
+        for (const [reader, keyboard] of windows) {
+          await summary(reader, '构建报告').press('Tab');
+          await keyboard.press('Enter');
+          assert.deepEqual(await openTitles(reader), ['构建报告', '测试日志']);
+        }
+        await save(text.replace('30 s', '45 s'));
+        for (const [reader, keyboard] of windows) {
+          // Locator.press would refocus the new node and mask a lost focus.
+          assert.ok(await summary(reader, '测试日志').evaluate(el => el.matches(':focus-visible')));
+          await keyboard.press('Space');
+          assert.deepEqual(await openTitles(reader), ['构建报告']);
+        }
+        await save(text.replace('<details open>', '<details>'));
+        for (const [reader, keyboard] of windows) {
+          assert.ok(await summary(reader, '构建报告').evaluate(el => el.matches(':focus-visible')));
+          assert.deepEqual(await openTitles(reader), []);
+          await keyboard.press('Enter');
+          assert.deepEqual(await openTitles(reader), ['构建报告']);
+        }
+      });
+      return { keyboardAfterSave: true, focusOnVisibleAncestor: true };
+    });
+
+    await check('The two report windows preserve independent choices on save and obey changes to open', async () => {
+      await withReport('report-save', async ({ frame, page, text, save }) => {
+        await frame.locator('#toggle-source').click();
+        await frame.locator('#toc a').filter({ hasText: '失败原因' }).click();
+        await summary(page, '打包日志').click();
+        const modified = text.replace('30 s', '45 s').replace('## 失败原因', '## 失败详情');
+        await save(modified);
+        assert.deepEqual(await openTitles(frame), ['构建报告', '测试日志', '超时记录']);
+        assert.deepEqual(await openTitles(page), ['构建报告', '打包日志']);
+        assert.equal(await frame.locator('#content code').innerText(), '45 s');
+        assert.ok(await inView(frame.locator('#content h2')));
+        assert.match(await page.locator('#toc').innerText(), /失败详情/);
+        await save(modified.replace('<details open>', '<details>'));
+        assert.deepEqual(await openTitles(frame), ['测试日志', '超时记录']);
+        assert.deepEqual(await openTitles(page), ['打包日志']);
+        assert.ok(await inView(summary(frame, '构建报告')), 'The newly collapsed report should be in view');
+        await summary(frame, '构建报告').click();
+        assert.equal(await frame.locator('#content h2').isVisible(), true);
+        await save(modified);
+        assert.deepEqual(await openTitles(frame), ['构建报告', '测试日志', '超时记录']);
+        assert.deepEqual(await openTitles(page), ['构建报告', '打包日志']);
+        await page.reload();
+        await page.locator('#content h1').waitFor({ timeout });
+        assert.deepEqual(await openTitles(page), ['构建报告']);
+      });
+      return { independent: true, sourceChanges: true, reopen: true };
+    });
+
+    await check('The reader stays on the same heading when earlier report sections move', async () => {
+      await withReport('report-position', async ({ frame, page, text, save }) => {
+        for (const reader of [frame, page]) {
+          await reader.locator('#toc a').filter({ hasText: '失败原因' }).click();
+          assert.ok(await inView(reader.locator('#content h2')));
+        }
+        const moved = text.replace('<details open>', '插入段落\n\n'.repeat(30) + '<details open>');
+        await save(moved);
+        for (const reader of [frame, page]) assert.ok(await inView(reader.locator('#content h2')));
+        // The other report takes the old heading ID. The original log also grows.
+        const other = '<details><summary>其他报告</summary>\n\n## 失败原因\n\n</details>\n\n';
+        await save(moved.replace('<details open>', other + '<details open>')
+          .replace('<summary>超时记录</summary>', '<summary>超时记录</summary>\n\n' + '新增记录\n\n'.repeat(24)));
+        for (const reader of [frame, page]) {
+          assert.ok(await inView(reader.locator('#content h2').last()), 'Stay in the original report');
+          assert.deepEqual(await openTitles(reader), ['构建报告', '测试日志', '超时记录']);
+        }
+        // Even without the heading or the inner title, the closed parent is still identifiable.
+        await save(moved.replace('<details open>', '<details>').replace('超时记录', '归档记录')
+          .replace('## 失败原因', '## 测试结论'));
+        for (const reader of [frame, page]) assert.ok(await inView(summary(reader, '构建报告')));
+      });
+      return { visibleAfterInsertion: true, fallbackAfterCollapse: true };
+    });
+
+    await check('A repeated heading in the same log stays with the original failure on save', async () => {
+      await withReport('report-repeated-heading', async ({ frame, page, text, save }) => {
+        for (const reader of [frame, page]) {
+          await reader.locator('#toc a').filter({ hasText: '失败原因' }).click();
+        }
+        const latest = '## 失败原因\n\n本次失败\n\n' + '新版日志记录\n\n'.repeat(30);
+        await save(text.replace('## 失败原因', latest + '## 失败原因'));
+        for (const reader of [frame, page]) {
+          assert.ok(await inView(reader.locator('#content h2').last()), 'Keep the original heading in view');
+          assert.ok(await inView(reader.locator('#content p').filter({ hasText: '等待测试服务响应' })));
+          assert.ok(!await inView(reader.locator('#content h2').first()));
+        }
+      });
+      return { originalHeadingVisible: true };
+    });
+
+    await check('A heading without a fixed ID stays in place when its level changes', async () => {
+      await withReport('report-heading-level', async ({ frame, page, text, save }) => {
+        for (const reader of [frame, page]) {
+          await reader.locator('#toc a').filter({ hasText: '失败原因' }).click();
+        }
+        await save(text.replace('## 失败原因', '前文改动\n\n'.repeat(25) + '### 失败原因'));
+        for (const reader of [frame, page]) assert.ok(await inView(reader.locator('#content h3')));
+      });
+      return { changedLevel: true };
+    });
+
+    await check('A fixed heading ID survives a rename even when another section takes the old title', async () => {
+      await withReport('report-heading-id', async ({ frame, page, text, save }) => {
+        const fixed = text.replace('## 失败原因', '## 失败原因 {#timeout-issue}');
+        await save(fixed);
+        for (const reader of [frame, page]) {
+          await reader.locator('#toc a').filter({ hasText: '失败原因' }).click();
+        }
+        const added = '## 失败原因\n\n' + '前文改动\n\n'.repeat(25);
+        await save(fixed.replace('## 失败原因', added + '### 超时原因'));
+        for (const reader of [frame, page]) {
+          assert.ok(await inView(reader.locator('#content h3#timeout-issue')));
+          assert.ok(!await inView(reader.locator('#content h2')));
+        }
+      });
+      return { explicitIdRetained: true };
+    });
+
+    await check('Only a fixed ID unique before and after saving takes precedence over the text', async () => {
+      await withReport('report-id-conflicts', async ({ frame, page, text, save }) => {
+        const fixed = text.replace('## 失败原因', '## 失败原因 {#original}');
+        const earlier = heading => fixed.replace('## 失败原因',
+          heading + '\n\n等待测试服务响应超过 `30 s`。\n\n' + '新增内容\n\n'.repeat(25) + '## 失败原因');
+        await save(fixed);
+        for (const reader of [frame, page]) {
+          await reader.locator('#toc a').filter({ hasText: '失败原因' }).click();
+        }
+        // Identical heading and first paragraph. Only the authored IDs distinguish the sections.
+        await save(earlier('## 失败原因 {#other}'));
+        for (const reader of [frame, page]) assert.ok(await inView(reader.locator('#content #original')));
+
+        // A duplicate ID in either snapshot must not redirect the reader to the first match.
+        await save(fixed);
+        const duplicate = earlier('### 另一节 {#original}');
+        for (const report of [duplicate, duplicate.replace('失败原因 {#original}', '失败原因 {#renamed}')]) {
+          await save(report);
+          for (const reader of [frame, page]) assert.ok(await inView(reader.locator('#content h2')));
+        }
+      });
+      return { sameText: true, duplicateBefore: true, duplicateAfter: true };
+    });
+
+    await check('A renamed disclosure keeps its default and shows the title hiding the current heading', async () => {
+      await withReport('report-renamed', async ({ frame, page, text, save }) => {
+        const report = text.replace('## 失败原因', '日志段落\n\n'.repeat(35) + '## 失败原因');
+        await save(report);
+        for (const reader of [frame, page]) {
+          await reader.locator('#toc a').filter({ hasText: '失败原因' }).click();
+          assert.ok(await inView(reader.locator('#content h2')));
+        }
+        await save(report.replace('测试日志', '归档日志'));
+        for (const reader of [frame, page]) {
+          assert.deepEqual(await openTitles(reader), ['构建报告']);
+          assert.ok(await inView(summary(reader, '归档日志')), 'The visible parent should replace the hidden heading');
+          await summary(reader, '归档日志').click();
+          await summary(reader, '超时记录').click();
+          await reader.locator('#content p').filter({ hasText: '等待测试服务响应' })
+            .evaluate(el => el.scrollIntoView({ block: 'start', behavior: 'instant' }));
+        }
+        // This time there is no TOC target, only the paragraph being read.
+        await save(report);
+        for (const reader of [frame, page]) {
+          assert.deepEqual(await openTitles(reader), ['构建报告']);
+          assert.ok(await inView(summary(reader, '测试日志')), 'Show the summary hiding the paragraph');
+        }
+      });
+      return { renamedParentVisible: true, defaultRetained: true, paragraphFallback: true };
+    });
+
+    await check('A paragraph read without a TOC jump stays in place as the log grows above it', async () => {
+      await withReport('report-paragraph', async ({ frame, page, text, save }) => {
+        const report = text.replace('## 失败原因', '日志段落\n\n'.repeat(35) + '正在查看的日志\n\n## 失败原因');
+        const current = reader => reader.locator('#content p').filter({ hasText: '正在查看的日志' });
+        // Cover both a line of text and the gap immediately above it.
+        const offsets = [[frame, 15], [page, 30]];
+        await save(report);
+        for (const [reader, offset] of offsets) {
+          await summary(reader, '测试日志').click();
+          await summary(reader, '超时记录').click();
+          await current(reader).evaluate((el, offset) => {
+            el.scrollIntoView({ block: 'start', behavior: 'instant' });
+            document.getElementById('main').scrollBy({ top: -offset, behavior: 'instant' });
+          }, offset);
+        }
+        await save(report.replace('正在查看的日志', '新增记录\n\n'.repeat(24) + '正在查看的日志'));
+        for (const [reader, offset] of offsets) {
+          const top = await current(reader).evaluate(el =>
+            el.getBoundingClientRect().top - document.getElementById('main').getBoundingClientRect().top);
+          assert.ok(Math.abs(top - offset) < 2, 'Expected the paragraph at ' + offset + 'px, got ' + top);
+          assert.deepEqual(await openTitles(reader), ['构建报告', '测试日志', '超时记录']);
+        }
+
+        // Put identical copies well above and below the old spot. Neither is a safe match.
+        const scroll = reader => reader.locator('#main').evaluate(el => el.scrollTop);
+        const before = await Promise.all([scroll(frame), scroll(page)]);
+        await save(report.replace('## 失败原因', '其他记录\n\n'.repeat(48) + '正在查看的日志\n\n## 失败原因'));
+        assert.deepEqual(await Promise.all([scroll(frame), scroll(page)]), before);
+      });
+      return { anchoredAfterInsertion: true, ignoredDuplicates: true };
+    });
+
+    await check('List items, code blocks and table rows stay in place after an insertion', async () => {
+      await withReport('report-blocks', async ({ frame, page, text, save }) => {
+        const log = '- 编译失败\n\n```text\n请求超时\n```\n\n| 原因 | 时间 |\n| --- | --- |\n| 未连接 | 23:30 |';
+        const report = text.replace('## 失败原因', log + '\n\n## 失败原因');
+        await save(report);
+        for (const reader of [frame, page]) {
+          await summary(reader, '测试日志').click();
+          await summary(reader, '超时记录').click();
+        }
+        const added = '前面的记录\n\n'.repeat(24);
+        let next = report;
+        for (const selector of ['li', 'pre', 'tbody tr']) {
+          const target = reader => reader.locator('#content details ' + selector);
+          for (const reader of [frame, page]) {
+            await target(reader).evaluate(el => el.scrollIntoView({ block: 'start', behavior: 'instant' }));
+          }
+          next = selector === 'tbody tr'
+            ? next.replace('| 未连接', '| 重试 | 23:29 |\n'.repeat(24) + '| 未连接')
+            : next.replace(log, added + log);
+          await save(next);
+          for (const reader of [frame, page]) {
+            const top = await target(reader).last().evaluate(el =>
+              el.getBoundingClientRect().top - document.getElementById('main').getBoundingClientRect().top);
+            assert.ok(Math.abs(top) < 2, selector + ' moved to ' + top);
+          }
+        }
+      });
+      return { listItem: true, codeBlock: true, tableRow: true };
+    });
+
+    await check('Only uniquely titled siblings keep state across edits, even after reordering', async () => {
+      await withReport('report-identity', async ({ frame, page, text, save }) => {
+        const readers = [frame, page];
+        const extra = '<details><summary>环境信息</summary>\n\nCI\n\n</details>\n\n';
+        const log = '<details>\n<summary>测试日志</summary>';
+        const packaging = '<details>\n<summary>打包日志</summary>';
+        for (const reader of readers) await summary(reader, '测试日志').click();
+        for (const changed of [text.replace(log, extra + log), text.replace(packaging, extra + packaging)]) {
+          await save(changed);
+          for (const reader of readers) assert.deepEqual(await openTitles(reader), ['构建报告', '测试日志']);
+        }
+        await save(text.replace('测试日志', '测试详情'));
+        for (const reader of readers) {
+          assert.deepEqual(await openTitles(reader), ['构建报告']);
+          await summary(reader, '测试详情').click();
+        }
+        await save(text.replace('打包完成。', extra.replace('环境信息', '测试详情')));
+        for (const reader of readers) {
+          assert.deepEqual(await openTitles(reader), ['构建报告']);
+          await summary(reader, '测试日志').click();
+        }
+        await save(text.replace(log, extra.replace('环境信息', '测试日志') + log));
+        for (const reader of readers) {
+          assert.deepEqual(await openTitles(reader), ['构建报告']);
+          await summary(reader, '测试日志').last().click();
+        }
+        for (const colorScheme of ['dark', 'light']) {
+          await Promise.all([frame.page(), page].map(p => p.emulateMedia({ colorScheme })));
+          for (const reader of readers) {
+            await reader.locator('html[data-theme="' + colorScheme + '"]').waitFor({ timeout });
+            assert.deepEqual(await openTitles(reader), ['构建报告', '测试日志']);
+            assert.ok(await summary(reader, '超时记录').isVisible());
+          }
+        }
+      });
+      return { insertion: true, rename: true, move: true, ambiguity: true, theme: true };
+    });
+
+    await check('A first draw above a link destination near the end keeps the heading in view', async () => {
+      await withReport('report-end-jump', async ({ frame, page, text, save }) => {
+        // With little text below the heading the initial jump stops at the bottom of the pane.
+        const chart = '~~~mermaid\nflowchart TD\n A --> B --> C\n~~~\n\n';
+        const report = text.split('[查看详情]')[0].replace('## 失败原因', chart + '## 失败原因');
+        await save(report);
+        for (const reader of [frame, page]) {
+          assert.equal(await reader.locator('#content .mermaid svg').count(), 0);
+          const link = reader === frame ? reader.locator('#toc a').filter({ hasText: '失败原因' })
+            : reader.locator('#content a').filter({ hasText: '定位原因' });
+          await link.click();
+          await reader.locator('#content .mermaid svg').waitFor({ timeout });
+          assert.ok(await inView(reader.locator('#content h2')), 'The chart pushed the destination out of view');
+        }
+      });
+      return { toc: true, inlineLink: true, nearEnd: true };
+    });
+
+    await check('A jump can wait for an ongoing drawing without undoing later input', async () => {
+      await withReport('report-ongoing-draw', async ({ frame, page, text, save }) => {
+        const chart = '~~~mermaid\nflowchart TD\n A --> B --> C --> D --> E\n~~~\n\n';
+        await save(text.split('[查看详情]')[0].replace('## 失败原因', chart + '## 失败原因'));
+        for (const reader of [frame, page]) {
+          // Start the real drawing from a manual expansion, before the TOC is used.
+          await reader.evaluate(() => {
+            const run = mermaid.run;
+            mermaid.run = async function (options) {
+              await new Promise(resolve => { window.drawChart = resolve; });
+              return run.call(this, options);
+            };
+          });
+          await summary(reader, '测试日志').click();
+          await summary(reader, '超时记录').click();
+          await reader.waitForFunction(() => Boolean(window.drawChart), undefined, { timeout });
+          await reader.locator('#toc a').filter({ hasText: '失败原因' }).click();
+          assert.ok(await inView(reader.locator('#content h2')), 'Navigation must be immediate');
+        }
+        const scroll = () => page.locator('#main').evaluate(el => el.scrollTop);
+        const initial = await scroll();
+        await page.locator('#main').hover();
+        await page.mouse.wheel(0, -480);
+        await page.waitForFunction(top => document.getElementById('main').scrollTop < top, initial, { timeout });
+        const moved = await scroll();
+        for (const reader of [frame, page]) {
+          await reader.evaluate(() => window.drawChart());
+          await reader.locator('#content .mermaid svg').waitFor({ timeout });
+        }
+        assert.ok(await inView(frame.locator('#content h2')), 'Keep the destination visible after drawing');
+        assert.equal(await scroll(), moved, 'Scrolling must supersede the jump');
+      });
+      return { ongoingDraw: true, manualScroll: true };
+    });
+
+    await check('A folded Mermaid chart draws on first reveal and survives reopening', async () => {
+      await withReport('report-charts', async ({ frame, page, text, save }) => {
+        const chart = '~~~mermaid\nflowchart TD\n A[Source] --> B --> C --> D --> E --> F --> G --> H --> I --> J --> K[Report]\n~~~\n\n';
+        const report = text.replace('## 失败原因', chart + '## 失败原因')
+          .replace('打包完成。', chart) + '\n' + chart;
+        await save(report);
+        for (const reader of [frame, page]) {
+          await reader.locator('#content > .mermaid svg').waitFor({ timeout });
+          const nested = reader.locator('#content details .mermaid svg');
+          assert.equal(await nested.count(), 0, 'Hidden diagrams should not be drawn on save');
+          await summary(reader, '测试日志').click();
+          assert.equal(await nested.count(), 0, 'The inner section is still closed');
+          const inner = summary(reader, '超时记录');
+          // Pause at the font boundary so the first open can be inspected before the SVG is ready.
+          await reader.evaluate(() => {
+            const ready = new Promise(resolve => { window.releaseFonts = resolve; });
+            Object.defineProperty(document.fonts, 'ready', { value: ready });
+          });
+          await inner.press('Enter');
+          assert.doesNotMatch(await reader.locator('#content').innerText(), /flowchart TD/);
+          await reader.evaluate(() => window.releaseFonts());
+          await nested.waitFor({ timeout });
+          assert.match(await nested.textContent(), /Report/);
+          const first = await nested.elementHandle();
+          await inner.press('Space');
+          await inner.press('Space');
+          assert.ok(await first.isVisible(), 'Reopening should reuse the original chart');
+          assert.equal(await nested.count(), 1);
+
+          // A theme change retires the hidden chart. A TOC jump must draw it
+          // in the new theme without pushing the destination below the viewport.
+          const fill = () => nested.locator('.node rect').first().evaluate(node => getComputedStyle(node).fill);
+          const light = await fill();
+          await summary(reader, '测试日志').click();
+          await (reader === frame ? frame.page() : page).emulateMedia({ colorScheme: 'dark' });
+          await reader.locator('html[data-theme="dark"]').waitFor({ timeout });
+          assert.equal(await nested.count(), 0);
+          if (reader === frame) await reader.locator('#toggle-source').click();
+          await reader.locator('#toc a').filter({ hasText: '失败原因' }).click();
+          await nested.waitFor({ timeout });
+          assert.notEqual(await fill(), light);
+          assert.ok(await inView(reader.locator('#content h2')));
+          assert.deepEqual(await openTitles(reader), ['构建报告', '测试日志', '超时记录']);
+        }
+      });
+      return { hiddenChartsDeferred: true, reusedOnReopen: true, themeAndToc: true };
     });
 
     await check('The actual HTTP page renders formulas, diagrams, highlighted code, and navigable headings', async () => {

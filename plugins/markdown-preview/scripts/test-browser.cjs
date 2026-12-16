@@ -414,6 +414,25 @@ const { render, viewerHtml } = require('./render.cjs');
         return { contentUpdated: true, refreshKeepsScroll: true, themeKeepsScroll: true };
       } finally { await diagrams.restore(); }
     });
+    await check('Delayed diagram completion does not undo a jump into a collapsed report', async () => {
+      const source = '~~~mermaid\nflowchart LR\n A-->B\n~~~\n\n' + 'Introduction\n\n'.repeat(45)
+        + await fs.readFile(path.join(__dirname, '../tests/fixtures/disclosures.md'), 'utf8');
+      const report = { name: 'delayed-report.md', resourceUri: 'codex-resource://delayed-report',
+        text: source, bytes: Buffer.byteLength(source), ...await render(file, source) };
+      const diagrams = await observeDiagrams(page);
+      try {
+        await diagrams.holdNext();
+        await event(page, { toolResponseMetadata: {}, toolOutput: report });
+        const held = await diagrams.waitForHeld();
+        await page.locator('#toc a').filter({ hasText: '失败原因' }).click();
+        await diagrams.release(held);
+        await diagrams.waitForAll();
+        const box = await page.locator('#content h2').boundingBox();
+        assert.ok(box && box.y >= 0 && box.y + box.height <= page.viewportSize().height);
+        return { finalHeadingInView: true };
+      } finally { await diagrams.restore(); }
+    });
+
     await check('Switching to source while Mermaid completes preserves the new reading position', async () => {
       const source = '# Delayed source toggle\n\n```mermaid\nflowchart LR\n A-->B\n```\n\n' +
         Array.from({ length: 80 }, (_, i) => 'Source paragraph ' + i + '\n\n').join('');
@@ -462,7 +481,8 @@ const { render, viewerHtml } = require('./render.cjs');
             name: 'current-' + outcome + '.md', resourceUri: 'codex-resource://current-diagram-' + outcome,
             text: newSource, bytes: Buffer.byteLength(newSource), ...renderedNew
           } });
-          await diagrams.waitForLatest();
+          // The new document has no charts, so there is no Mermaid run to wait for.
+          await page.locator('#content p').filter({ hasText: 'CURRENT_DOCUMENT_ONLY' }).waitFor();
           await page.locator('#main').evaluate(node => node.scrollTo({ top: 173, behavior: 'instant' }));
           await diagrams.release(held, outcome === 'failure' ? 'OLD_DIAGRAM_FAILURE' : undefined);
           await diagrams.waitForAll();

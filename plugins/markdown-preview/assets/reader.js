@@ -3,11 +3,15 @@
 window.initializeReader = function initializeReader({ nodes, host, mermaid }) {
   const $ = id => nodes.get(id);
   let documentOutput;
+  let diagrams = [];
+  const activeDraws = new Set();
   let generation = 0;
   let watching;
   let suspended = false;
   const expiredWatches = new Set();
   let browserRequest;
+  const disclosures = createDisclosureState($('content'));
+  const reading = createReadingPosition($('main'), $('content'));
   const appearance = createReaderAppearance(refreshTheme);
   const tocLayout = createTocLayout({
     reader: $('reader'), separator: $('toc-resizer'), toggle: $('toggle-toc'),
@@ -108,6 +112,7 @@ window.initializeReader = function initializeReader({ nodes, host, mermaid }) {
 
   function suspend() {
     tocLayout.cancel();
+    reading.cancelRestore();
     suspended = true;
     generation++;
     stopWatching();
@@ -147,11 +152,22 @@ window.initializeReader = function initializeReader({ nodes, host, mermaid }) {
       theme: dark ? 'dark' : 'default',
       themeVariables: { fontFamily: getComputedStyle($('content')).fontFamily }
     });
-    if (documentOutput) paintDocument($('main').scrollTop);
+    if (!documentOutput || !diagrams.length) return;
+    // The document hasn't changed. Recreate only the diagrams so even
+    // indistinguishable disclosures retain their state and keyboard focus.
+    const scroll = $('main').scrollTop;
+    for (const diagram of diagrams) {
+      if (!diagram.source) continue;
+      diagram.node.replaceWith(diagram.source);
+      diagram.node = diagram.source;
+      diagram.source = null;
+    }
+    drawAndRestore(scroll);
   }
 
-  function setError(message) {
+  function setError(message, floating = false) {
     $('error').textContent = message;
+    $('error').classList.toggle('link-error', floating);
     $('error').hidden = !message;
   }
 
@@ -170,6 +186,7 @@ window.initializeReader = function initializeReader({ nodes, host, mermaid }) {
   function setSourceMode(source) {
     // Changing views retires the previous diagram's error and scroll continuation.
     generation++;
+    reading.reset();
     $('source').hidden = !source;
     $('content').hidden = source;
     $('toggle-source').querySelector('.button-label').textContent = source ? '返回阅读' : '查看源码';
@@ -180,6 +197,8 @@ window.initializeReader = function initializeReader({ nodes, host, mermaid }) {
     generation++;
     stopWatching();
     documentOutput = null;
+    reading.reset();
+    diagrams = [];
     $('open-browser').disabled = true;
     setWatchStatus();
     setError(message);
@@ -189,15 +208,30 @@ window.initializeReader = function initializeReader({ nodes, host, mermaid }) {
   }
 
   async function renderDiagrams(id = generation) {
-    if (suspended || $('content').hidden) return;
+    if (suspended || $('content').hidden || !diagrams.length) return;
+    let drawing;
     try {
       await document.fonts.ready;
       if (suspended || id !== generation || $('content').hidden) return;
-      await mermaid.run({ nodes: $('content').querySelectorAll('.mermaid') });
+      const nodes = [];
+      for (const diagram of diagrams) {
+        if (diagram.source || diagram.node.closest('details:not([open])')) continue;
+        // Save the original before Mermaid mutates it. Further toggle events
+        // must not queue the same node again while it is being drawn.
+        diagram.source = diagram.node.cloneNode(true);
+        nodes.push(diagram.node);
+      }
+      if (nodes.length) {
+        drawing = mermaid.run({ nodes });
+        activeDraws.add(drawing);
+        await drawing;
+      }
     } catch {
       if (id === generation) {
         setError('有一张图表无法渲染，可切换到源码检查语法。');
       }
+    } finally {
+      if (drawing) activeDraws.delete(drawing);
     }
   }
 
@@ -226,24 +260,31 @@ window.initializeReader = function initializeReader({ nodes, host, mermaid }) {
     const scroll = sameFile ? $('main').scrollTop : 0;
     documentOutput = output;
     watchDocument(output);
-    await paintDocument(scroll);
+    await paintDocument(scroll, sameFile);
   }
 
-  async function paintDocument(scroll) {
+  function paintDocument(scroll, sameFile) {
     const output = documentOutput;
-    const id = ++generation;
     $('open-browser').disabled = Boolean(browserRequest);
     $('name').textContent = output.name;
     document.title = output.name + ' · Markdown Preview';
     showSource(output.text);
     setError('');
-    $('content').innerHTML = output.html;
+    const previous = sameFile && reading.capture();
+    const matches = disclosures.replace(output.html, sameFile);
+    const position = reading.resolve(previous, matches);
+    diagrams = Array.from($('content').querySelectorAll('.mermaid'), node => ({ node, source: null }));
     $('toc').innerHTML = output.toc || '<p>此文档没有标题。</p>';
     setWatchStatus(watching?.message, watching?.detail);
-    $('main').scrollTop = scroll;
+    return drawAndRestore(scroll, position);
+  }
+
+  async function drawAndRestore(scroll, position) {
+    const id = ++generation;
+    activeDraws.clear();
+    const realign = reading.restore(scroll, position);
     await renderDiagrams(id);
-    if (id !== generation) return;
-    $('main').scrollTo({ top: scroll, behavior: 'instant' });
+    if (id === generation) realign();
   }
 
   document.addEventListener('copy', event => {
@@ -254,6 +295,12 @@ window.initializeReader = function initializeReader({ nodes, host, mermaid }) {
     event.clipboardData.setData('text/plain', range.cloneContents().textContent);
     event.preventDefault();
   });
+
+  // Native details toggles do not bubble. A parent opening can reveal charts
+  // in descendants that were already open.
+  $('content').addEventListener('toggle', event => {
+    if (event.target.open) renderDiagrams();
+  }, true);
 
   $('toggle-source').addEventListener('click', () => {
     const source = $('source').hidden;
@@ -279,7 +326,20 @@ window.initializeReader = function initializeReader({ nodes, host, mermaid }) {
     }
   });
 
+  async function revealHeading(id) {
+    const heading = $('content').querySelector('[id="' + CSS.escape(id) + '"]');
+    if (!heading) throw new Error('没有找到链接指向的标题。');
+    if ($('content').hidden) setSourceMode(false);
+    disclosures.reveal(heading);
+    const realign = reading.jumpTo(heading);
+    await renderDiagrams();
+    // A manual expansion may already be drawing a chart above this link.
+    if (activeDraws.size) await Promise.allSettled(activeDraws);
+    realign();
+  }
+
   document.addEventListener('click', async event => {
+    if ($('error').classList.contains('link-error')) setError('');
     const link = event.target.closest('a[href]');
     if (!link) return;
     event.preventDefault();
@@ -291,17 +351,12 @@ window.initializeReader = function initializeReader({ nodes, host, mermaid }) {
       if (link.dataset.filePath) {
         await host.openFile(link.dataset.filePath);
       } else if (href.startsWith('#')) {
-        const id = decodeURIComponent(href.slice(1));
-        const heading = $('content').querySelector('[id="' + CSS.escape(id) + '"]');
-        if (!heading) throw new Error('没有找到链接指向的标题。');
-        const details = heading.closest('details');
-        if (details) details.open = true;
-        heading.scrollIntoView({ block: 'start' });
+        await revealHeading(decodeURIComponent(href.slice(1)));
       } else {
         await host.openLink(href);
       }
     } catch (error) {
-      if (documentOutput === documentAtClick) setError('无法打开链接：' + error.message);
+      if (documentOutput === documentAtClick) setError('无法打开链接：' + error.message, href.startsWith('#'));
     }
   });
 
@@ -317,6 +372,205 @@ window.initializeReader = function initializeReader({ nodes, host, mermaid }) {
   appearance.refresh();
   acceptDocument(initialDocument);
 };
+
+function createDisclosureState(content) {
+  // Native details.open changes on interaction. Keep only the original source default.
+  const openByDefault = new WeakSet();
+
+  function index() {
+    const groups = new Map();
+    for (const block of content.querySelectorAll('details')) {
+      const parent = block.parentElement.closest('details');
+      if (!groups.has(parent)) groups.set(parent, new Map());
+      const siblings = groups.get(parent);
+      const title = block.firstElementChild.textContent;
+      siblings.set(title, siblings.has(title) ? null : block);
+    }
+    return groups;
+  }
+
+  function replace(html, sameFile) {
+    const previous = sameFile ? index() : null;
+    const focused = document.activeElement?.closest('summary')?.parentElement;
+    content.innerHTML = html;
+    for (const block of content.querySelectorAll('details[open]')) openByDefault.add(block);
+    if (!previous?.size) return;
+
+    // Parent groups come first. Ambiguous siblings on either side cannot
+    // inherit state, and neither can their descendants.
+    const current = index();
+    const matches = new Map([[null, null]]);
+    for (const [parent, siblings] of previous) {
+      const group = current.get(matches.get(parent));
+      if (!group) continue;
+      for (const [title, before] of siblings) {
+        const after = group.get(title);
+        if (!before || !after) continue;
+        matches.set(before, after);
+        if (openByDefault.has(before) === openByDefault.has(after)) after.open = before.open;
+      }
+    }
+    const block = matches.get(focused);
+    if (block) {
+      const visible = disclosurePath(block).find(parent => !parent.open) || block;
+      visible.firstElementChild.focus({ preventScroll: true });
+    }
+    return matches;
+  }
+
+  function reveal(target) {
+    for (const block of disclosurePath(target)) block.open = true;
+  }
+
+  return { replace, reveal };
+}
+
+// Outermost first, both when following a link and when finding the first visible summary.
+function disclosurePath(node) {
+  const path = [];
+  for (let block = node.closest('details'); block; block = block.parentElement?.closest('details')) {
+    path.push(block);
+  }
+  return path.reverse();
+}
+
+function createReadingPosition(main, content) {
+  const headings = 'h1,h2,h3,h4,h5,h6';
+  let jumpTarget;
+  let pending;
+
+  function cancelRestore() {
+    if (!pending) return;
+    pending = null;
+    main.style.overflowAnchor = '';
+  }
+
+  main.addEventListener('scroll', () => {
+    // The initial scrollTo can also dispatch a delayed scroll event.
+    if (pending && main.scrollTop !== pending.top) cancelRestore();
+  });
+
+  function jumpTo(heading) {
+    jumpTarget = heading;
+    const jump = () => heading.scrollIntoView({ block: 'start', behavior: 'instant' });
+    jump();
+    return afterDraw(() => {
+      // Near the end of a document the first jump can stop short. A new chart
+      // above the heading can then push it out of view.
+      const rect = heading.getBoundingClientRect(), pane = main.getBoundingClientRect();
+      if (heading.checkVisibility() && (rect.top < pane.top || rect.bottom > pane.bottom)) jump();
+    });
+  }
+
+  function reset() {
+    cancelRestore();
+    jumpTarget = null;
+  }
+
+  function capture() {
+    if (content.hidden || !content.querySelector('details')) return;
+    const pane = main.getBoundingClientRect();
+    const rect = jumpTarget?.getBoundingClientRect();
+    const x = pane.left + pane.width / 2;
+    let y = pane.top + 24;
+    let target = rect && rect.height && rect.top >= pane.top && rect.bottom <= pane.bottom
+      ? jumpTarget : document.elementFromPoint(x, y);
+    const block = target?.closest('details');
+    if (!block) return;
+    // A point in the 1em paragraph gap hits the container. Sample just below it.
+    if (target === block) {
+      y += 20;
+      const next = document.elementFromPoint(x, y);
+      if (next?.closest('details') === block) target = next;
+    }
+    // A narrow table can leave the center of the pane to the right of its cells.
+    if (target.tagName === 'TABLE') {
+      target = document.elementFromPoint(target.getBoundingClientRect().left + 1, y) || target;
+    }
+    const anchor = target.closest(headings + ',p,li,pre,tr');
+    // A section can change heading level without changing its name.
+    const selector = anchor?.matches(headings) ? headings : anchor?.localName;
+    return { block, blockTop: block.getBoundingClientRect().top,
+      anchor, top: anchor?.getBoundingClientRect().top,
+      selector, candidates: anchor && content.querySelectorAll(selector) };
+  }
+
+  function uniqueText(candidates, block, anchor, following) {
+    const { textContent } = anchor;
+    let match;
+    for (const node of candidates) {
+      if (node.textContent !== textContent || (block && node.closest('details') !== block)) continue;
+      if (following && node.nextElementSibling?.textContent !== following) continue;
+      if (match) return;
+      match = node;
+    }
+    return match;
+  }
+
+  function findAnchor({ block, anchor, selector, candidates }, current) {
+    if (!anchor) return;
+    // A unique authored ID survives renaming, even if another section takes
+    // the old title. Generated IDs can be reassigned when a heading is inserted.
+    if (anchor.hasAttribute('data-reader-fixed-id')) {
+      const fixed = content.querySelector('[data-reader-fixed-id]#' + CSS.escape(anchor.id));
+      if (fixed && (!current || fixed.closest('details') === current)) return fixed;
+    }
+    if (!anchor.textContent) return;
+    // A renamed block cannot inherit state. It can still contain a passage
+    // that is unique in both versions of the document.
+    const after = (current || content).querySelectorAll(selector);
+    const find = following => uniqueText(candidates, current && block, anchor, following)
+      && uniqueText(after, current, anchor, following);
+    const match = find();
+    if (match || !anchor.id) return match;
+    // Duplicate headings are renumbered on insertion. Their following content
+    // can identify the original section only if it is unique on both sides.
+    const following = anchor.nextElementSibling?.textContent;
+    if (following) return find(following);
+  }
+
+  function resolve(previous, matches) {
+    reset();
+    if (!previous) return;
+    const current = matches.get(previous.block);
+    const anchor = findAnchor(previous, current);
+    // If the target disappeared, follow the matched part of the old path.
+    const path = anchor ? disclosurePath(anchor)
+      : disclosurePath(previous.block).filter(old => old.open).map(old => matches.get(old));
+    const closed = path.find(node => node && !node.open);
+    if (closed) return { node: closed.firstElementChild, top: main.getBoundingClientRect().top + 12 };
+    if (anchor) {
+      if (anchor.id) jumpTarget = anchor;
+      return { node: anchor, top: previous.top };
+    }
+    if (current) return { node: current, top: previous.blockTop };
+  }
+
+  function restore(scroll, position) {
+    function align() {
+      const top = position ? main.scrollTop + position.node.getBoundingClientRect().top - position.top : scroll;
+      main.scrollTo({ top, behavior: 'instant' });
+    }
+    align();
+    return afterDraw(align);
+  }
+
+  function afterDraw(align) {
+    // Let just one mechanism adjust for diagram height. Give native anchoring
+    // back to the browser as soon as the reader moves or the redraw finishes.
+    main.style.overflowAnchor = 'none';
+    const request = { top: main.scrollTop };
+    pending = request;
+    return () => {
+      if (pending !== request) return;
+      // The pane can move before its scroll event is delivered.
+      if (main.scrollTop === request.top) align();
+      cancelRestore();
+    };
+  }
+
+  return { capture, resolve, restore, cancelRestore, jumpTo, reset };
+}
 
 function createTocLayout({ reader, separator, toggle, saveVisibility }) {
   const defaultWidth = 200;

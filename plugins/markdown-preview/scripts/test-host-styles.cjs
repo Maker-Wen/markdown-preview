@@ -341,6 +341,52 @@ const { render, viewerHtml } = require('./render.cjs');
       } finally { await app.close(); }
     });
 
+    await check('A Mermaid redraw above the viewport keeps the same paragraph in place without input', async () => {
+      const app = await reader({ hostContext: { theme: 'light' } });
+      try {
+        const note = app.frame.locator('#content p').filter({ hasText: 'Note 20:' });
+        const top = () => note.evaluate(el => el.getBoundingClientRect().top);
+        await note.evaluate(el => el.scrollIntoView({ block: 'start', behavior: 'instant' }));
+        await settle(app.frame);
+        const before = await top();
+        const fill = await diagramFill(app.frame);
+        await app.notify({ theme: 'dark' });
+        assert.notEqual(await diagramFill(app.frame), fill);
+        await settle(app.frame);
+        const after = await top();
+        assert.ok(Math.abs(after - before) < 2, `Redraw shifted the paragraph from ${before} to ${after}`);
+        return { before, after };
+      } finally { await app.close(); }
+    });
+
+    await check('Scrolling during a Mermaid theme redraw takes priority over the saved position', async () => {
+      const app = await reader({ hostContext: { theme: 'light' } });
+      try {
+        const { frame, page } = app;
+        const pane = frame.locator('#main');
+        await pane.evaluate(main => {
+          main.scrollTo({ top: 320, behavior: 'instant' });
+          const run = mermaid.run;
+          mermaid.run = async function (...args) {
+            await new Promise(resolve => { window.resumeDiagram = resolve; });
+            return run.apply(this, args);
+          };
+        });
+        await app.notify({ theme: 'dark' });
+        await frame.waitForFunction(() => Boolean(window.resumeDiagram));
+        await pane.hover();
+        await page.mouse.wheel(0, 680);
+        await frame.waitForFunction(() => document.getElementById('main').scrollTop > 900);
+        const scrolled = await pane.evaluate(main => main.scrollTop);
+        await frame.evaluate(() => window.resumeDiagram());
+        await frame.locator('#content .mermaid svg').waitFor();
+        await settle(frame);
+        const after = await pane.evaluate(main => main.scrollTop);
+        assert.ok(Math.abs(after - scrolled) < 2, `Redraw moved the reader from ${scrolled} to ${after}`);
+        return { scrolled, after };
+      } finally { await app.close(); }
+    });
+
     await check('Page show completes a suspended font-waiting diagram without a document update', async () => {
       for (const readyBeforeShow of [true, false]) {
         const app = await reader({ holdFonts: true });
