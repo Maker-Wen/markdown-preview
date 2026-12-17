@@ -140,13 +140,17 @@ npm view crossnote version
 npm view crossnote versions --json
 ```
 
-将 `X.Y.Z` 替换为选定版本后执行：
+[Dependabot](../.github/dependabot.yml) 每周检查 Crossnote 更新。渲染器的 `package.json` 用 `packageManager` 指定 npm 10 生成锁文件。npm 11 和 12 在升级时可能移除 `qiniu → urllib` 所需的可选 peer 依赖，导致 Node.js 22.12.0 自带的 npm 10 无法执行 `npm ci`。调整这个版本时，请用一次实际升级验证最低支持版本和 Node.js 24 都能从锁文件安装。
+
+手动升级时，将 `X.Y.Z` 替换为选定版本。以下命令用 Corepack 读取渲染器指定的 npm 版本。若没有 Corepack，可在使用该版本 npm 的环境中直接运行同一条 `npm install` 命令。
 
 ```sh
-npm --prefix plugins/markdown-preview/runtime/renderer install --save-exact --ignore-scripts crossnote@X.Y.Z
+cd plugins/markdown-preview/runtime/renderer
+corepack npm install --save-exact --ignore-scripts --package-lock-only crossnote@X.Y.Z
+cd ../../../..
 ```
 
-审查 renderer 的包声明、锁文件和传递依赖差异；服务层锁文件仅在其依赖发生变化时更新。若最低 Node.js 要求提高，同步两层包和锁文件的 `engines.node`、安装入口、文档及 CI。
+npm 10 不支持 `--min-release-age`，Dependabot 的冷却期不会通过这个参数覆盖传递依赖。审查升级 PR 时，请核对 Crossnote 的精确版本以及锁文件中新增或升级的传递依赖。服务层锁文件仅在其依赖发生变化时更新。若最低 Node.js 要求提高，同步两层包和锁文件的 `engines.node`、安装入口、文档及 CI。
 
 重新执行环境准备和测试，并审计两层生产依赖：
 
@@ -156,8 +160,6 @@ npm audit --prefix plugins/markdown-preview/runtime/renderer --omit=dev
 ```
 
 重点复核 Markdown 规则、生成的 HTML、KaTeX 字体、Mermaid 资源、本地图片及链接处理，再完成 Codex 中的渲染验收。插件版本与 Crossnote 版本独立，发版流程见[发布指南](releasing.md)。
-
-[Dependabot](../.github/dependabot.yml) 每周检查 Crossnote 更新。升级 PR 的精确版本和传递依赖仍需审查。
 
 ## 命名约定
 
