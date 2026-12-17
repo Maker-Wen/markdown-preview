@@ -20,7 +20,8 @@ window.initializeReader = function initializeReader({ nodes, host, mermaid }) {
   });
   const progress = createReadingHistory({ main: $('main'), content: $('content'), source: $('source'), navigation });
   const resetHeadingCopy = createHeadingCopy($('content'), $('heading-feedback'), $('heading-link'));
-  const images = createImageViewer($('content'), $('image-viewer'));
+  let draftActions;
+  const images = createImageViewer($('content'), $('image-viewer'), () => draftActions?.sync());
   const refreshTables = createTableHeaders($('main'), $('content'));
   const appearance = createReaderAppearance(refreshTheme);
   const tocLayout = createTocLayout({
@@ -34,6 +35,7 @@ window.initializeReader = function initializeReader({ nodes, host, mermaid }) {
     if (!sameFile) setPreviousLocation();
     else if (previousLocation) previousLocation.link = null;
     resetHeadingCopy();
+    draftActions?.reset();
     images.refresh();
     code.refresh(sameFile);
     refreshTables();
@@ -133,6 +135,8 @@ window.initializeReader = function initializeReader({ nodes, host, mermaid }) {
 
   function suspend() {
     progress.flush();
+    // Pausing keeps the same document and any in-flight draft requests.
+    draftActions?.dismiss();
     tocLayout.cancel();
     reading.cancelRestore();
     suspended = true;
@@ -143,6 +147,7 @@ window.initializeReader = function initializeReader({ nodes, host, mermaid }) {
   function resume() {
     if (!suspended) return;
     suspended = false;
+    draftActions?.sync();
     if (documentOutput) {
       watchDocument(documentOutput);
       // A font wait retired by pagehide still needs a drawing in the current view.
@@ -209,6 +214,7 @@ window.initializeReader = function initializeReader({ nodes, host, mermaid }) {
   function setSourceMode(source, follow) {
     // Changing views retires the previous diagram's error and scroll continuation.
     generation++;
+    draftActions?.dismiss();
     reading.reset();
     $('toggle-source').querySelector('.button-label').textContent = source ? '查看正文' : '查看源码';
     $('toggle-source').setAttribute('aria-pressed', String(source));
@@ -466,7 +472,11 @@ window.initializeReader = function initializeReader({ nodes, host, mermaid }) {
   window.addEventListener('pagehide', suspend);
   window.addEventListener('pageshow', resume);
   const { initialDocument, initialPosition, tocVisible, initialAppearance, surface } =
-    host.connect(acceptDocument, appearance.update);
+    host.connect(acceptDocument, appearance.update, draft => {
+      draftActions = createDraftActions({ content: $('content'), source: $('source'), button: $('add-to-chat'),
+        feedback: $('draft-feedback'), viewer: images, name: () => documentOutput.name, draft });
+      if (!suspended) draftActions.sync();
+    });
   document.documentElement.dataset.surface = surface === 'browser' ? 'browser' : 'embedded';
   const savedToc = readPreference('toc', ['visible', 'hidden']);
   tocLayout.setVisible(typeof tocVisible === 'boolean' ? tocVisible : savedToc !== 'hidden');

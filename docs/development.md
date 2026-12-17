@@ -47,13 +47,15 @@ NPM_CONFIG_ENGINE_STRICT=true npm run setup --prefix plugins/markdown-preview
 | `assets/navigation.js` | 当前章节跟踪、跳转提示、阅读与源码位置对应 |
 | `assets/reading-history.js` | 用行摘要、代码块摘要与段内偏移恢复阅读进度，供本地重开、页内返回和换窗续读使用 |
 | `assets/heading-copy.js` | 页内 Markdown 标题链接及手动复制回退 |
+| `assets/draft.js` | 正文、源码选区和本地图片的草稿入口、行号与添加反馈 |
 | `assets/image-viewer.js` | 本地图片和 Mermaid 图表的缩放、拖动与键盘操作 |
 | `assets/table-headers.js` | 长表格表头吸顶、宽表首列固定和横向滚动时的列宽对齐 |
 | `assets/code-copy.js` | 代码块原始宽度测量、折行选择、按钮避让和复制回退 |
 | `assets/appearance.js` | 宿主样式验证与应用、字体回退、宿主及系统主题选择 |
-| `assets/host-bridge.js` | MCP Apps 通信、文件及外部链接打开请求 |
+| `assets/host-bridge.js` | MCP Apps 通信、当前对话草稿能力协商、文件及外部链接打开请求 |
 | `scripts/test-mcp.cjs`、`scripts/test-browser.cjs` | 服务和浏览器回归测试 |
 | `scripts/test-reader-tools.cjs` | 阅读位置、跳转返回、标题链接、图片缩放、固定表头与首列、代码折行和触屏回归测试 |
+| `scripts/test-draft.cjs` | 隔离的 iframe 宿主检查选区、图片、仅追加草稿、拒绝重试和跨文档切换 |
 | `scripts/test-host-styles.cjs` | 真实 iframe 模拟宿主的字体、配色、主题及回退集成验证 |
 | `scripts/test-watch.cjs`、`scripts/test-live-preview.cjs` | 文件监听与真实文件保存至页面更新的回归测试 |
 | `scripts/test-browser-launch.cjs`、`scripts/test-browser-preview.cjs`、`scripts/test-open-browser.cjs` | 默认浏览器启动、HTTP 服务及按钮联动回归 |
@@ -81,7 +83,9 @@ git diff --check
 
 PowerShell 远程安装器测试使用本地 ZIP 和网络夹具，需要 `pwsh`；可通过 `MARKDOWN_PREVIEW_TEST_PWSH` 指定可执行文件。未提供 PowerShell 时明确跳过；Windows CI 设置 `MARKDOWN_PREVIEW_REQUIRE_PWSH=1`，缺少该环境会失败。
 
-服务测试覆盖 MCP 与渲染逻辑。浏览器测试覆盖图表、公式、目录、主题、源码复制和链接通信。宿主中的查看器选择及普通 Markdown 点击按[兼容性说明](compatibility.md)验收。市场产物测试见[市场分发](distribution.md#验证)。
+服务测试覆盖 MCP 与渲染逻辑。浏览器测试覆盖图表、公式、目录、主题、源码复制、对话草稿和链接通信。宿主中的查看器选择及普通 Markdown 点击按[兼容性说明](compatibility.md)验收。市场产物测试见[市场分发](distribution.md#验证)。
+
+草稿测试通过本地模拟宿主控制连接时机和 `ui/message` 的响应，覆盖连接重试、页面恢复、切图和切换文档。真实 Codex 验收时，在草稿里先输入一句话，再从临时文档分别添加正文、源码和图片，检查原有文字仍在、附件只出现一次、对话没有自动发送。仅支持普通消息的宿主不应显示入口。
 
 服务入口校验宿主文件上下文后，将已授权文档交给文档监听 module。该 module 统一读取、渲染和组装文档快照；浏览器首次打开和监听过期后的重开也使用同一个 `open` interface。首次打开仍先显示一次读取的内容，首轮刷新追上读取或渲染期间的保存。领域词汇见 [GLOSSARY.md](../GLOSSARY.md)。
 
@@ -97,10 +101,11 @@ PowerShell 远程安装器测试使用本地 ZIP 和网络夹具，需要 `pwsh`
 
 可用[三层报告](../plugins/markdown-preview/tests/fixtures/disclosures.md)复现。在插件目录执行 `npm test` 检查渲染与异常输入，`npm run test:styles` 检查图表重绘期间的滚动和静止阅读，`npm run test:open-browser` 在模拟宿主和本机 HTTP 页面检查交互、双窗口及保存刷新。
 
-阅读页每页调用一次同步接口 `connect(onDocument, onAppearance)`，从返回值中读取适用的 `initialDocument`、`initialPosition`、`tocVisible`、`initialAppearance` 和 `surface` 字段。传入的目录设置优先于本地存储。是否提供 `openBrowser` 操作决定浏览器入口是否显示。
+阅读页每页调用一次同步接口 `connect(onDocument, onAppearance, onDraftReady)`，从返回值中读取适用的 `initialDocument`、`initialPosition`、`tocVisible`、`initialAppearance` 和 `surface` 字段。传入的目录设置优先于本地存储。是否提供 `openBrowser` 操作决定浏览器入口是否显示。
 
 - **Codex 内嵌预览**先绑定通知再读取初始值，读取失败时将 `Error` 交给阅读页。MCP Apps 初始化异步进行，文档可以先显示。各项能力调用共用初始化结果，页面暂停期间仍接收文档和 `hostContext` 更新。
-- **独立浏览器预览**提供文档快照、初始位置、目录设置和 `browser` 标识，使用系统主题。
+- **草稿回调** `onDraftReady` 可选。宿主首次成功连接时（包括失败后重试成功），只有明确支持追加草稿及相应内容类型，才会调用一次并传入可用的 `text` 或 `image` 操作。回调和页面恢复都会检查当前选区与已打开的图片。只有用户点击或用键盘激活按钮，才会追加草稿。
+- **独立浏览器预览**提供文档快照、初始位置、目录设置和 `browser` 标识，使用系统主题，不触发草稿回调。
 
 「在浏览器打开」通过可选的 `preferences.position` 传递滚动比例、行号、行摘要和段内位置。预览服务仅在第一次生成该会话的 HTML 时加入这个位置。有效的标题锚点优先级最高，其次是本次打开传入的位置，最后是浏览器本地进度。
 

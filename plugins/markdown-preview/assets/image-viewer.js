@@ -1,6 +1,6 @@
 'use strict';
 
-window.createImageViewer = function createImageViewer(content, dialog) {
+window.createImageViewer = function createImageViewer(content, dialog, onOpen) {
   const stage = dialog.querySelector('.image-stage');
   const image = stage.querySelector('img');
   const caption = dialog.querySelector('.image-caption span');
@@ -9,7 +9,7 @@ window.createImageViewer = function createImageViewer(content, dialog) {
   const zoomOut = dialog.querySelector('[data-action="out"]');
   const percent = dialog.querySelector('[data-action="actual"]');
   const selector = 'img[data-reader-zoom],.mermaid[data-reader-zoom]';
-  let width, height, scale, drag, fit;
+  let width, height, scale, drag, fit, current;
 
   // Keep the point under the pointer (or the center of the view) stationary.
   function zoom(value, point) {
@@ -77,7 +77,9 @@ window.createImageViewer = function createImageViewer(content, dialog) {
     image.style.backgroundColor = getComputedStyle(document.body).backgroundColor;
     caption.textContent = image.alt = node.alt || (svg ? 'Mermaid 图表' : '图片');
     node.focus({ preventScroll: true });
+    current = node;
     dialog.showModal();
+    onOpen();
     layout();
   }
 
@@ -150,6 +152,7 @@ window.createImageViewer = function createImageViewer(content, dialog) {
   image.addEventListener('lostpointercapture', () => { drag = null; });
   dialog.addEventListener('close', () => {
     if (dialog.open) return;
+    current = null;
     image.removeAttribute('src');
     drag = null;
   });
@@ -157,5 +160,5 @@ window.createImageViewer = function createImageViewer(content, dialog) {
     if (dialog.open) layout();
   });
 
-  return { refresh, enable };
+  return { refresh, enable, dialog, get current() { return dialog.open ? current : null; } };
 };
