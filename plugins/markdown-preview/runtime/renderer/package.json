@@ -1,12 +1,13 @@
 {
   "name": "markdown-preview-renderer",
-  "version": "0.1.0+marketplace.eefeb65123833dd9",
+  "version": "0.1.0+marketplace.936a956375835e04",
   "private": true,
+  "packageManager": "npm@10.9.11",
   "description": "Pinned Crossnote runtime for Markdown Preview",
   "engines": {
     "node": ">=22.12.0"
   },
   "dependencies": {
-    "crossnote": "0.9.44"
+    "crossnote": "0.9.47"
   }
 }
