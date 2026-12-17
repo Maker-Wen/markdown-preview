@@ -57,7 +57,10 @@ async function preview(t, text, options = {}) {
     const file = path.join(dir, name);
     await fs.writeFile(file, markdown);
     const resourceUri = 'codex-resource://opaque-' + pages.size;
-    const snapshot = await watches.open({ path: file, name, resourceUri });
+    // These pages receive snapshots directly. Polling without a parent host
+    // would insert a refresh error while a link is being clicked.
+    const { watchId, ...snapshot } = await watches.open({ path: file, name, resourceUri });
+    watches.release(watchId);
     const url = origin + '/' + pages.size;
     pages.set(url, snapshot);
     const page = await context.newPage();
@@ -156,6 +159,7 @@ test('Return is a single in-document step and ignores failed links, new files an
   assert.ok(await page.getByRole('button', { name: '查看源码' }).isVisible());
   assert.equal(await scroll(), middle);
   await jump.click();
+  assert.ok(Math.abs(await top(page.locator('article h2').last()) - 20) < 1);
   await back.click();
   assert.equal(await scroll(), middle);
   assert.equal(await back.isVisible(), false);
