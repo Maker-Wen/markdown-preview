@@ -173,6 +173,8 @@ const { render, viewerHtml } = require('./render.cjs');
     });
     await page.screenshot({ path: path.join(directory, 'desktop-top.png') });
     await check('TOC navigates to final section', async () => {
+      assert.deepEqual(await page.locator('header button:visible').evaluateAll(nodes => nodes.map(node => node.id)),
+        ['toggle-toc', 'toggle-source', 'open-browser']);
       const link = page.locator('#toc a').filter({ hasText: '后续阅读' });
       await link.click();
       await page.waitForFunction(() => {
@@ -190,12 +192,13 @@ const { render, viewerHtml } = require('./render.cjs');
     });
     await page.screenshot({ path: path.join(directory, 'desktop-math.png') });
     await check('Source toggle preserves exact Markdown', async () => {
-      assert.deepEqual(await page.locator('header button').evaluateAll(nodes => nodes.map(node => node.id)), ['toggle-toc', 'toggle-source', 'open-browser']);
+      assert.deepEqual(await page.locator('header button:visible').evaluateAll(nodes => nodes.map(node => node.id)),
+        ['toggle-toc', 'toggle-source', 'return-position', 'open-browser']);
       assert.equal(await page.locator('#toggle-toc').innerText(), '目录');
       assert.equal(await page.locator('#toggle-source').innerText(), '查看源码');
       assert.equal(await page.locator('header #name').innerText(), output.name);
       assert.equal(await page.locator('header #status, header [role=status]').count(), 0);
-      assert.equal(await page.locator('header button svg, #toggle-search, #open-folder, #document-search').count(), 0);
+      assert.equal(await page.locator('header button:not(#return-position) svg, #toggle-search, #open-folder, #document-search').count(), 0);
       await page.locator('#toggle-source').click();
       assert.equal(await page.locator('#source').textContent(), text);
       assert.equal(await page.locator('#source').isVisible(), true);
@@ -553,6 +556,177 @@ const { render, viewerHtml } = require('./render.cjs');
       await narrow.screenshot({ path: path.join(directory, 'narrow.png') });
       await narrow.close(); return size;
     });
+    await check('Table grids stay connected and narrow previews scroll wide content locally', async () => {
+      const source = [
+        '# 离线阅读与多设备同步指南', '',
+        '如果只需要上周的批注，导出时可以加上 `--days 7`。', '',
+        '- [x] 已保存', '- 普通条目', '',
+        '1. [ ] 保留编号', '',
+        '- [ ] 在两台设备检查同步进度', '', '  先连接网络。', '',
+        '| 功能名称 | 最低版本 | 支持的平台 | 默认状态 | 使用条件 |',
+        '| --- | ---: | --- | :---: | --- |',
+        '| 多设备同步 | 2.4 | 桌面端和移动端 | 开启 | 两端使用同一账号，首次同步时需要联网 |', '',
+        '长路径 `' + 'folder/'.repeat(30) + '`。', '',
+        '```text', 'x'.repeat(100), '```'
+      ].join('\n');
+      const preview = await context.newPage();
+      try {
+        await preview.setContent(bootstrap({ ...output, text: source, bytes: Buffer.byteLength(source), ...await render(file, source) }));
+        await preview.locator('#content table').waitFor();
+        const markers = await preview.locator('#content li').evaluateAll(items =>
+          items.map(item => getComputedStyle(item).listStyleType));
+        assert.deepEqual(markers, ['none', 'disc', 'decimal', 'none']);
+        const table = preview.locator('#content table');
+        for (const width of [960, 420]) {
+          await preview.setViewportSize({ width, height: 900 });
+          const grid = await table.evaluate(el => ({
+            overflow: el.scrollWidth - el.clientWidth,
+            frame: getComputedStyle(el).borderStyle,
+            fitsRows: el.clientWidth === el.rows[0].offsetWidth,
+            columns: [...el.rows].every(row => [...row.cells].slice(1)
+              .every(cell => getComputedStyle(cell).borderInlineStartStyle === 'solid')),
+            rows: [...el.querySelectorAll('tbody td')].every(cell => getComputedStyle(cell).borderTopStyle === 'solid')
+          }));
+          assert.deepEqual(grid, { overflow: 0, frame: 'solid', fitsRows: true, columns: true, rows: true });
+        }
+        for (const width of [360, 320]) {
+          await preview.setViewportSize({ width, height: 900 });
+          const info = await preview.locator('#content').evaluate(article => {
+            const title = article.querySelector('h1');
+            const cells = article.querySelector('tbody tr').cells;
+            const range = document.createRange();
+            range.selectNodeContents(cells[0]);
+            const main = article.closest('main');
+            return {
+              titleLines: Math.round(title.offsetHeight / parseFloat(getComputedStyle(title).lineHeight)),
+              labelLines: range.getClientRects().length,
+              alignment: Array.from(cells, cell => getComputedStyle(cell).textAlign),
+              codeLines: [...article.querySelectorAll('p > code')].map(code => code.getClientRects().length),
+              overflow: main.scrollWidth - main.clientWidth
+            };
+          });
+          assert.equal(info.titleLines, 1);
+          assert.equal(info.labelLines, 1);
+          assert.equal(info.alignment[1], 'right');
+          assert.equal(info.alignment[3], 'center');
+          assert.equal(info.codeLines[0], 1);
+          assert.ok(info.codeLines[1] > 1);
+          assert.equal(info.overflow, 0);
+        }
+        const wrap = preview.getByRole('button', { name: '代码自动折行' });
+        await preview.locator('.reader-code[data-wrapped]').waitFor();
+        assert.equal(await preview.locator('#content pre').evaluate(el => el.scrollWidth - el.clientWidth), 0);
+        await wrap.click();
+        for (const block of [table, preview.locator('#content pre')]) {
+          assert.ok(await block.evaluate(el => { el.scrollLeft = el.scrollWidth; return el.scrollLeft; }) > 0);
+        }
+        assert.equal(await preview.locator('main').evaluate(el => el.scrollLeft), 0);
+        assert.equal(await preview.locator('#source').textContent(), source);
+        return { markers, widths: [960, 420, 360, 320] };
+      } finally { await preview.close(); }
+    });
+    await check('Reading and source follow the same section, code line and folded content', async () => {
+      const lines = [
+        '# 原稿', '', ...Array(24).fill('前文\n'), '<details>', '<summary>已收起</summary>', '',
+        '## 隐藏章节', '', ...Array(20).fill('未展开的段落\n'), '</details>', '',
+        '## 阅读位置', '', '~~~js', ...Array.from({ length: 80 }, (_, i) => 'run(' + i + ');'), '~~~', '',
+        '## 后续章节', '', ...Array(32).fill('后文\n')
+      ];
+      const text = lines.join('\n').replaceAll('\n', '\r\n');
+      const preview = await context.newPage();
+      try {
+        await preview.setViewportSize({ width: 420, height: 640 });
+        await preview.setContent(bootstrap({ ...output, text, bytes: Buffer.byteLength(text), ...await render(file, text) }));
+        const toggle = preview.locator('#toggle-source');
+        const scrollTo = node => node.evaluate(el => el.scrollIntoView({ behavior: 'instant' }));
+        const top = node => node.evaluate(el => el.getBoundingClientRect().top - el.closest('main').getBoundingClientRect().top);
+        const scroll = () => preview.locator('main').evaluate(el => el.scrollTop);
+        const line = value => preview.locator('#source > span').filter({ hasText: value });
+        const anchor = preview.locator('#content h2').filter({ hasText: '阅读位置' });
+        await scrollTo(anchor);
+        const before = await scroll();
+        await toggle.click();
+        assert.equal(await preview.locator('.source-target').textContent(), '## 阅读位置\r\n');
+        assert.ok(Math.abs(await top(line('## 阅读位置')) - 20) < 1);
+        await toggle.click();
+        assert.equal(await scroll(), before);
+        const code = preview.locator('#content pre');
+        const row = await code.evaluate(pre => {
+          const style = getComputedStyle(pre), lineHeight = parseFloat(style.lineHeight);
+          pre.scrollIntoView({ behavior: 'instant' });
+          pre.closest('main').scrollBy({ top: parseFloat(style.paddingTop) + 24.25 * lineHeight, behavior: 'instant' });
+          return { padding: parseFloat(style.paddingTop), lineHeight };
+        });
+        const original = await scroll();
+        await toggle.click();
+        assert.equal(await preview.locator('.source-target').textContent(), 'run(24);\r\n');
+        await toggle.click();
+        assert.equal(await scroll(), original);
+        await toggle.click();
+        await scrollTo(line('run(47)'));
+        await toggle.click();
+        assert.ok(Math.abs(await top(code) + row.padding + row.lineHeight * 47 - 20) < 1);
+        await toggle.click();
+        await scrollTo(line('## 隐藏章节'));
+        await toggle.click();
+        assert.equal(await preview.locator('details').evaluate(el => el.open), false);
+        assert.ok(Math.abs(await top(preview.locator('summary')) - 20) < 1);
+        await toggle.click();
+        await scrollTo(line('## 后续章节'));
+        await toggle.click();
+        assert.ok(Math.abs(await top(preview.locator('h2').last()) - 20) < 1);
+        assert.equal(await preview.locator('#source').textContent(), text);
+        return { exactReturn: true, followsCodeLine: true, closedBlockStaysClosed: true };
+      } finally { await preview.close(); }
+    });
+    await check('Copy leaves code visible during horizontal scrolling and handles denied clipboard access', async () => {
+      const value = 'const text = "<demo> & a fairly long first line here";\n\tlog(text);\n';
+      const text = '~~~js\n' + value + '~~~\n\n~~~\nshort\n' + 'wide'.repeat(40) + '\n~~~\n\n' + 'tail\n\n'.repeat(24);
+      const preview = await context.newPage();
+      try {
+        await preview.setContent(bootstrap({ ...output, text, bytes: text.length, ...await render(file, text) }));
+        await preview.evaluate(() => {
+          Object.defineProperty(navigator, 'clipboard', { value: {
+            writeText: async text => { window.__copied = text; }
+          } });
+          document.execCommand = () => false;
+        });
+        const box = preview.locator('.reader-code').first();
+        const button = box.getByRole('button', { name: '复制代码' });
+        const pre = box.locator('pre');
+        await button.press('Enter');
+        await box.getByText('已复制').waitFor();
+        assert.equal(await preview.evaluate(() => window.__copied), value);
+        assert.equal(await box.getAttribute('data-gutter'), null);
+        await preview.setViewportSize({ width: 320, height: 640 });
+        await box.locator('.wrap-code[aria-pressed=true]').click();
+        await preview.locator('.reader-code').last().locator('.wrap-code[aria-pressed=true]').click();
+        await preview.locator('.reader-code[data-gutter]').waitFor();
+        assert.equal(await preview.locator('.reader-code').last().getAttribute('data-gutter'), null,
+          'Long subsequent lines can still use the whole code block');
+        const before = await button.boundingBox(), bounds = await pre.boundingBox();
+        assert.ok(before.x >= bounds.x + bounds.width);
+        assert.ok(await pre.evaluate(el => { el.scrollLeft = el.scrollWidth; return el.scrollLeft; }) > 0);
+        assert.deepEqual(await button.boundingBox(), before);
+        await preview.evaluate(() => { navigator.clipboard.writeText = async () => { throw new Error('denied'); }; });
+        await pre.evaluate(node => node.scrollIntoView({ behavior: 'instant' }));
+        await button.click();
+        await box.getByText('已选中代码，请手动复制').waitFor();
+        assert.ok(await box.locator('.copy-feedback').evaluate(label => {
+          const pane = label.closest('main').getBoundingClientRect(), rect = label.getBoundingClientRect();
+          return rect.top >= pane.top && rect.bottom <= pane.bottom;
+        }), 'The fallback message must remain visible when the block begins at the top of the pane');
+        assert.equal(await preview.evaluate(() => {
+          const clipboardData = new DataTransfer();
+          document.dispatchEvent(new ClipboardEvent('copy', { clipboardData, cancelable: true }));
+          return clipboardData.getData('text/plain');
+        }), value);
+        await preview.setViewportSize({ width: 1160, height: 700 });
+        await preview.locator('.reader-code[data-gutter]').waitFor({ state: 'detached' });
+        assert.equal(await pre.textContent(), value);
+        return { exactCopy: true, manualFallback: true, responsiveGutter: true };
+      } finally { await preview.close(); }
+    });
     await check('Source preserves newlines and exact selected copying', async () => {
       const samples = ['', '\n', 'a\n\n\nb', 'a\r\n\r\nb\r\n', 'a\rb', '中文🦊\n\n尾部\n', '单行'.repeat(1000)];
       for (const sourceText of samples) {
@@ -881,20 +1055,25 @@ const { render, viewerHtml } = require('./render.cjs');
       assert.deepEqual(await storedPreferences(preferencePage), { theme: null, toc: 'hidden' });
       return { refresh: true, reopenedDifferentDocument: true, stored: await storedPreferences(preferencePage) };
     });
-    await check('Explicit TOC preference survives narrow and wide reopenings', async () => {
+    await check('Temporary narrow TOC does not overwrite an explicit desktop preference', async () => {
       await preferencePage.close();
       preferencePage = await openPreferencePage(preferenceContext, 'a', { width: 390, height: 844 });
       await assertPreferences(preferencePage, 'light', false);
       await preferencePage.locator('#toggle-toc').click();
-      await preferencePage.reload();
       await assertPreferences(preferencePage, 'light', true);
+      assert.equal((await storedPreferences(preferencePage)).toc, 'hidden');
+      await preferencePage.reload();
+      await assertPreferences(preferencePage, 'light', false);
       await preferencePage.close();
       preferencePage = await openPreferencePage(preferenceContext, 'b');
+      await assertPreferences(preferencePage, 'light', false);
+      await preferencePage.locator('#toggle-toc').click();
+      await preferencePage.reload();
       await assertPreferences(preferencePage, 'light', true);
       await preferencePage.locator('#toggle-toc').click();
       await preferencePage.reload();
       await assertPreferences(preferencePage, 'light', false);
-      return { narrowVisible: true, wideVisible: true, wideHidden: true };
+      return { narrowStartsClosed: true, wideVisible: true, wideHidden: true };
     });
     await check('Browser restart uses the current system theme and retains TOC preference', async () => {
       await assertPreferences(preferencePage, 'light', false);

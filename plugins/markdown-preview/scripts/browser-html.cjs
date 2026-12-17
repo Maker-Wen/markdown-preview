@@ -12,6 +12,7 @@ async function buildBrowserHtml(output, preferences = {}) {
   const bridge = await fs.readFile(path.join(__dirname, '../assets/browser-bridge.js'), 'utf8');
   const bootstrap = 'window.markdownBrowser=' + scriptJson({
       document: output,
+      position: preferences.position,
       tocVisible: typeof preferences.tocVisible === 'boolean' ? preferences.tocVisible : true
     }) + ';\n';
   return viewerHtml({ hostBridge: bootstrap + bridge });

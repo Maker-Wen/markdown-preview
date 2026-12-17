@@ -16,7 +16,7 @@ function request(url, { method = 'GET', headers = {}, body } = {}) {
       res.on('end', () => {
         const text = Buffer.concat(chunks).toString('utf8');
         resolve({ status: res.statusCode, headers: res.headers, text,
-          json: res.headers['content-type']?.startsWith('application/json') ? JSON.parse(text) : null });
+          json: text && res.headers['content-type']?.startsWith('application/json') ? JSON.parse(text) : null });
       });
       res.on('error', reject);
     });
@@ -87,6 +87,17 @@ test('service starts lazily on loopback and serves token-scoped HTML with the in
   assert.match(page.headers['content-security-policy'], /connect-src 'self'/);
   assert.match(page.headers['content-security-policy'], /frame-ancestors 'none'/);
   assert.equal(page.headers['access-control-allow-origin'], undefined);
+});
+
+test('Only the initial HTML uses the position sent by the embedded reader', async t => {
+  const { previews, document } = await fixture(t);
+  const doc = await document();
+  const preferences = { tocVisible: false, position: { ratio: .45, line: 41, signature: 345, offset: -20, fraction: 0 } };
+  const { url } = await previews.open(doc.descriptor, preferences);
+  assert.match(url, /^http:\/\/127\.0\.0\.1:\d+\/[A-Za-z0-9_-]{32}\/$/);
+  assert.equal((await request(url, { method: 'HEAD' })).status, 405);
+  assert.deepEqual(pageOutput(await request(url)).preferences, preferences);
+  assert.deepEqual(pageOutput(await request(url)).preferences, { tocVisible: false });
 });
 
 test('HTTP refresh catches normal and atomic saves and GET reload retains the newest output', async t => {

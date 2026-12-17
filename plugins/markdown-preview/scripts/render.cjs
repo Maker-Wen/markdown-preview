@@ -5,7 +5,7 @@ const { pathToFileURL, fileURLToPath } = require('node:url');
 const { AsyncLocalStorage } = require('node:async_hooks');
 const { readRegularFile } = require('./files.cjs');
 const crossnotePath = require.resolve('crossnote', { paths: [path.join(__dirname, '../runtime/renderer')] });
-const { Notebook, MarkdownEngine, utility } = require(crossnotePath);
+const { Notebook, MarkdownEngine, HeadingIdGenerator, utility } = require(crossnotePath);
 const cheerio = require(require.resolve('cheerio', { paths: [path.dirname(crossnotePath)] }));
 const build = utility.getCrossnoteBuildDirectory();
 const notebooks = new Map();
@@ -122,7 +122,7 @@ async function notebookFor(root) {
   notebook.md.block.ruler.before('html_block', 'reader-details', detailsBlock);
   notebook.md.renderer.rules.reader_details_open = (tokens, i) =>
     (tokens[i].meta.open ? '<details open>' : '<details>') +
-    '<summary>' + escape(tokens[i].content) + '</summary>\n';
+    '<summary data-source-line="' + tokens[i].map[1] + '">' + escape(tokens[i].content) + '</summary>\n';
   notebook.md.renderer.rules.reader_details_close = () => '</details>\n';
   const validateLink = notebook.md.validateLink;
   notebook.md.validateLink = href => /^file:\/\/(?:\/|localhost\/)/i.test(href) || validateLink(href);
@@ -136,7 +136,12 @@ async function notebookFor(root) {
     for (const token of state.tokens) {
       if (token.type === 'fence' || token.type === 'colon_fence') {
         const language = (token.info.trim().match(/^[a-zA-Z0-9_-]+/) || ['text'])[0];
-        token.info = language === 'mermaid' ? 'mermaid' : `${language} {code_block=true}`;
+        // Use the parser's own location, never a source-line attribute from the file.
+        const line = token.map[0] + 1;
+        const options = language === 'mermaid' ? '' : 'code_block=true ';
+        token.info = `${language} {${options}data-source-line="${line}"}`;
+      } else if (token.type === 'code_block') {
+        token.attrSet('data-source-line', String(token.map[0] + 1));
       } else if (token.type === 'colon_div_open') token.info = '';
     }
   });
@@ -193,6 +198,15 @@ async function render(file, text) {
   }
   // Only generated markup reaches the widget. Authored HTML is escaped above.
   $('script,iframe,object,embed,form,base,link,meta').remove();
+  // Keep compact labels and inline commands together. Long headers and paths
+  // must still be able to wrap, even in a narrow preview.
+  for (const node of $('th, td, p > code, td > code').toArray()) {
+    const text = $(node).text();
+    const value = text.length <= 18 && /^(?:[+-]?\d[\d,.]*\s*(?:[a-z%]+|毫秒|秒|分钟|小时|天)|\d{4}\s*年\s*\d{1,2}\s*月(?:\s*\d{1,2}\s*日)?|\d{4}[-/]\d{1,2}[-/]\d{1,2})$/i.test(text);
+    const short = node.tagName === 'td' ? text.length <= 5 || value
+      : text.length <= 8 || /^[\x20-\x7e]{1,18}$/.test(text);
+    if (short) $(node).attr('data-reader-short', '');
+  }
   const idCounts = new Map();
   for (const element of $('*').toArray()) {
     const id = element.attribs.id;
@@ -227,14 +241,25 @@ async function render(file, text) {
   // Crossnote's tocHTML includes raw heading HTML. Build link labels as text instead.
   const toc = $('<div class="md-toc"></div>');
   const lines = text.split('\n');
+  const used = new Set();
+  const slugs = new HeadingIdGenerator();
   for (const heading of $('h1,h2,h3,h4,h5,h6').toArray()) {
-    const id = $(heading).attr('id');
-    if (!id) continue;
+    let id = $(heading).attr('id');
     const line = lines[Number($(heading).attr('data-source-line')) - 1];
-    if (idCounts.get(id) === 1 && hasExplicitId(line, id)) $(heading).attr('data-reader-fixed-id', '');
+    // Setext headings can lack an ID. Give them and repeated authored IDs
+    // distinct destinations without taking any existing anchor away.
+    if (!id || used.has(id)) {
+      const base = slugs.generateId($(heading).text()) || 'section';
+      id = base;
+      for (let n = 1; idCounts.has(id) || used.has(id); n++) id = base + '-' + n;
+      $(heading).attr('id', id);
+    } else if (idCounts.get(id) === 1 && hasExplicitId(line, id)) {
+      $(heading).attr('data-reader-fixed-id', '');
+    }
+    used.add(id);
     toc.append($('<a class="md-toc-link"></a>').attr('href', '#' + encodeURIComponent(id))
-      .attr('style', 'display:block;padding-left:' + (Number(heading.tagName.slice(1)) - 1) * 12 + 'px')
-      .text($(heading).text()));
+      .attr('data-level', heading.tagName.slice(1)).text($(heading).text()));
+    $(heading).append('<button type="button" class="copy-heading" aria-label="复制标题链接" title="复制标题链接（Markdown）"></button>');
   }
   return { html: $.html(), toc: toc.children().length ? $.html(toc) : '' };
 }
@@ -253,7 +278,9 @@ async function viewerHtml({ hostBridge: suppliedBridge } = {}) {
   const css = (await Promise.all(styles.map(file => fs.readFile(path.join(build, file), 'utf8')))).join('\n') + katex;
   const mermaid = await fs.readFile(path.join(build, 'dependencies/mermaid/mermaid.min.js'), 'utf8');
   const hostBridge = suppliedBridge ?? await fs.readFile(path.join(__dirname, '../assets/host-bridge.js'), 'utf8');
-  const reader = await fs.readFile(path.join(__dirname, '../assets/reader.js'), 'utf8');
+  const parts = ['navigation', 'reading-history', 'code-copy', 'heading-copy', 'image-viewer', 'table-headers', 'reader'];
+  const reader = (await Promise.all(parts.map(name =>
+    fs.readFile(path.join(__dirname, '../assets/' + name + '.js'), 'utf8')))).join('\n');
   const appearance = await fs.readFile(path.join(__dirname, '../assets/appearance.js'), 'utf8');
   return template.replace('/* BUNDLED_STYLES */', () => css.replace(/<\/style/gi, '<\\/style'))
     .replace('/* BUNDLED_HOST_BRIDGE */', () => hostBridge.replace(/<\/script/gi, '<\\/script'))

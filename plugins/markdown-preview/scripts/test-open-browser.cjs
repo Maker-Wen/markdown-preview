@@ -26,7 +26,10 @@ const markdown = (title, marker) => '# ' + title + '\n\n' + marker + '\n\n'
   const directory = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'markdown-preview-browser-test-')));
   const transport = new StdioClientTransport({
     command: process.execPath,
-    args: ['--no-global-search-paths', path.join(__dirname, 'server.cjs')],
+    // Exercise MCP validation and HTML bootstrapping without launching a desktop application.
+    args: ['--no-global-search-paths', '-e',
+      'require(' + JSON.stringify(require.resolve('./browser.cjs')) + ').openBrowser = async () => {};\n'
+      + 'require(' + JSON.stringify(require.resolve('./server.cjs')) + ');'],
     stderr: 'pipe', env: { ...process.env },
   });
   const client = new Client({ name: 'markdown-preview-browser-test', version: '1.0.0' });
@@ -69,15 +72,15 @@ const markdown = (title, marker) => '# ' + title + '\n\n' + marker + '\n\n'
         const request = { name: params.name, arguments: params.arguments,
           _meta: { 'openai/resource': { path: session.file } } };
         let result;
-        if (request.name === openTool) {
+        if (request.name === openTool && !options.viaMcp) {
           // Exercise the real HTTP service and renderer without opening a native browser window.
           result = session.browserReplies.length ? session.browserReplies.shift() : {
             structuredContent: await previews.open({ path: session.file,
               name: request.arguments.file.name, resourceUri: request.arguments.file.resourceUri },
             request.arguments.preferences),
           };
-          if (result.structuredContent?.url) session.urls.push(result.structuredContent.url);
         } else result = await client.callTool(request);
+        if (request.name === openTool && result.structuredContent?.url) session.urls.push(result.structuredContent.url);
         session.calls.push({ request, result });
         return result;
       });
@@ -196,7 +199,7 @@ const markdown = (title, marker) => '# ' + title + '\n\n' + marker + '\n\n'
       });
       const document = await openDocument('valid-document', markdown('Valid title', 'VALID_DOCUMENT'));
       await withViewer(document, {}, async ({ frame }) => {
-        assert.equal(await frame.locator('#open-browser').isEnabled(), true);
+        assert.equal(await frame.getByRole('button', { name: '在浏览器打开', exact: true }).isEnabled(), true);
         assert.match(await frame.locator('#open-browser').innerText(), /在浏览器打开/);
       });
       return { disabledWithoutDocument: true, enabledWithDocument: true };
@@ -213,7 +216,7 @@ const markdown = (title, marker) => '# ' + title + '\n\n' + marker + '\n\n'
         assert.equal(calls.length, 1);
         assert.deepEqual(calls[0].request.arguments, { file: {
           name: document.output.name, resourceUri: document.output.resourceUri,
-        }, preferences: { tocVisible: false } });
+        }, preferences: { tocVisible: false, position: { ratio: 0 } } });
         assert.equal(calls[0].request._meta['openai/resource'].path, document.file);
         assert.equal(session.urls.length, 1);
         const url = new URL(session.urls[0]);
@@ -235,21 +238,66 @@ const markdown = (title, marker) => '# ' + title + '\n\n' + marker + '\n\n'
       return { trustedFileContext: true, tocPreferencePassed: true, renderedReadingViewFromSourceMode: true };
     });
 
-    await check('An opening operation preserves the layout and rejects duplicate clicks', async () => {
+    await check('The browser tab keeps the filename and both readers align their controls before and after a jump', async () => {
+      const document = await openDocument('移动端多设备同步与离线阅读指南',
+        '# 指南\n\n[前往附录](#附录)\n\n' + '前文\n\n'.repeat(30) + '## 附录\n\n' + '后文\n\n'.repeat(20));
+      const toolbar = reader => reader.locator('body > header').evaluate(header => ({
+        height: header.offsetHeight,
+        buttons: [...header.querySelectorAll('button:not(#open-browser):not([hidden])')].map(button => {
+          const { x, y, width, height } = button.getBoundingClientRect();
+          return { label: button.innerText.trim(), x, y, width, height, radius: getComputedStyle(button).borderRadius };
+        }),
+      }));
+      await withViewer(document, {}, async ({ host, frame, session }) => {
+        await frame.locator('#open-browser').click();
+        await waitForOpened(host, frame);
+        await withBrowserPage(session.urls[0], async ({ page }) => {
+          assert.equal(await page.title(), document.output.name + ' · Markdown Preview');
+          assert.ok(await page.locator('header #name').evaluate(node => node.offsetWidth <= 1 && node.offsetHeight <= 1));
+          assert.equal(await page.locator('#open-browser').isVisible(), false);
+          for (const width of [280, 400, 960]) {
+            await host.locator('iframe').evaluate((node, width) => { node.style.width = width + 'px'; }, width);
+            await page.setViewportSize({ width, height: 850 });
+            const before = await toolbar(frame);
+            assert.deepEqual(await toolbar(page), before);
+            for (const reader of [frame, page]) await reader.getByRole('link', { name: '前往附录' }).click();
+            const jumped = await toolbar(page);
+            assert.deepEqual(jumped, await toolbar(frame));
+            assert.equal(jumped.height, before.height);
+            assert.deepEqual(jumped.buttons.map(button => button.label), ['目录', '查看源码', '返回原处']);
+            for (const reader of [frame, page]) await reader.getByRole('button', { name: '返回原处' }).click();
+            assert.deepEqual(await toolbar(page), before);
+          }
+        });
+      });
+      return { matchingToolbars: true, fullNameInTab: true };
+    });
+
+    await check('Embedded actions stay grouped while opening and reject duplicate clicks', async () => {
       const document = await openDocument('markdown-browser-layout-sample-document', markdown('Busy title', 'BUSY_BUTTON'));
       await withViewer(document, {}, async ({ host, frame, session }) => {
         const geometry = () => frame.evaluate(() => Object.fromEntries([
           ['header', 'body > header'], ['title', '#name'], ['actions', '.reader-actions'],
-          ['button', '#open-browser'], ['main', '#main'],
+          ['toc', '#toggle-toc'], ['source', '#toggle-source'], ['button', '#open-browser'], ['main', '#main'],
         ].map(([name, selector]) => {
           const { x, y, width, height } = document.querySelector(selector).getBoundingClientRect();
           return [name, { x, y, width, height }];
         })));
-        // Embedded readers keep the host-owned filename visually hidden. Exercise
-        // the narrow pane, where a changing busy label could still wrap the controls.
+        // End on the narrow pane to exercise the busy state where space is tight.
         const viewportWidth = 320;
-        await host.setViewportSize({ width: viewportWidth, height: 900 });
         await frame.evaluate(() => document.fonts.ready);
+        for (const width of [960, 621, 280, viewportWidth]) {
+          await host.setViewportSize({ width, height: 900 });
+          const { header, toc, source, button } = await geometry();
+          assert.equal(toc.y, source.y);
+          assert.equal(source.y, button.y);
+          const rightInset = header.width - (button.x + button.width);
+          assert.ok(toc.x <= 12 && Math.abs(toc.x - rightInset) < 1,
+            'Reading controls and browser action should sit at opposite edges');
+          const gap = source.x - (toc.x + toc.width);
+          assert.ok(gap >= 0 && gap < button.x - (source.x + source.width),
+            'Source should stay next to the table of contents');
+        }
         const before = await geometry();
         assert.equal(await frame.locator('html').getAttribute('data-surface'), 'embedded');
         assert.ok(before.title.width <= 1 && before.title.height <= 1,
@@ -658,10 +706,14 @@ const markdown = (title, marker) => '# ' + title + '\n\n' + marker + '\n\n'
         }
         const added = '前面的记录\n\n'.repeat(24);
         let next = report;
-        for (const selector of ['li', 'pre', 'tbody tr']) {
+        // The pane center can land in the gap above a short table or beside a row.
+        for (const [selector, offset] of [['li', 0], ['pre', 0], ['thead tr', 30], ['tbody tr', 0]]) {
           const target = reader => reader.locator('#content details ' + selector);
           for (const reader of [frame, page]) {
-            await target(reader).evaluate(el => el.scrollIntoView({ block: 'start', behavior: 'instant' }));
+            await target(reader).evaluate((el, offset) => {
+              el.scrollIntoView({ block: 'start', behavior: 'instant' });
+              document.getElementById('main').scrollBy({ top: -offset, behavior: 'instant' });
+            }, offset);
           }
           next = selector === 'tbody tr'
             ? next.replace('| 未连接', '| 重试 | 23:29 |\n'.repeat(24) + '| 未连接')
@@ -670,7 +722,7 @@ const markdown = (title, marker) => '# ' + title + '\n\n' + marker + '\n\n'
           for (const reader of [frame, page]) {
             const top = await target(reader).last().evaluate(el =>
               el.getBoundingClientRect().top - document.getElementById('main').getBoundingClientRect().top);
-            assert.ok(Math.abs(top) < 2, selector + ' moved to ' + top);
+            assert.ok(Math.abs(top - offset) < 2, selector + ' moved from ' + offset + ' to ' + top);
           }
         }
       });
@@ -825,20 +877,117 @@ const markdown = (title, marker) => '# ' + title + '\n\n' + marker + '\n\n'
           assert.ok(await page.locator('#content .katex').count() > 0);
           await page.locator('#content .mermaid svg').waitFor({ timeout });
           assert.ok(await page.locator('#content pre .token').count() > 0);
+          assert.equal(await page.getByRole('button', { name: '复制代码' }).count(), 1,
+            'The JavaScript block gets a copy action, the Mermaid diagram does not');
           assert.equal(await page.locator('#open-browser').isVisible(), false);
           assert.equal(await page.evaluate(() => 'openai' in window), false,
             'Browser preview must receive its initial document without creating a Codex host global');
           assert.equal(await page.locator('aside').isVisible(), true);
           await page.locator('#toc a').filter({ hasText: 'Destination section' }).click();
+          assert.match(await page.locator('#toc a[aria-current="location"]').innerText(), /Destination section/);
           await page.waitForFunction(() => {
             const main = document.getElementById('main');
             const bounds = main.getBoundingClientRect();
             const heading = document.querySelector('#content h2').getBoundingClientRect();
             return main.scrollTop > 1000 && heading.top >= bounds.top && heading.bottom <= bounds.bottom;
           }, undefined, { timeout });
+          const scroll = await page.locator('main').evaluate(node => node.scrollTop);
+          await page.locator('#toggle-source').click();
+          assert.equal((await page.locator('#source .source-target').textContent()).trim(), '## Destination section');
+          await page.locator('#toggle-source').click();
+          assert.equal(await page.locator('main').evaluate(node => node.scrollTop), scroll);
         });
       });
       return { loopbackPage: true, katex: true, mermaid: true, codeHighlight: true, tocNavigation: true };
+    });
+
+    await check('A handoff crosses widths and disclosures once, then gives reloads back to the browser', async () => {
+      const text = '# 离线阅读\n\n' + '开头\n\n'.repeat(30)
+        + '<details>\n<summary>目录一</summary>\n\n<details>\n<summary>目录二</summary>\n\n'
+        + '~~~js\n' + 'const longLine = "a deliberately long line";\n'.repeat(6) + '~~~\n\n'
+        + '继续阅读这一段。\n\n' + '段落\n\n'.repeat(10) + '</details>\n</details>\n\n'
+        + '## 后续章节\n\n浏览器的新位置。\n\n' + '尾部\n\n'.repeat(28);
+      const doc = await openDocument('browser-handoff', text);
+      await withViewer(doc, { viaMcp: true }, async ({ host, frame, session }) => {
+        const at = (reader, value) => reader.locator('#content p').filter({ hasText: value });
+        const top = locator => locator.evaluate(node => node.getBoundingClientRect().top
+          - node.closest('main').getBoundingClientRect().top);
+        const visit = locator => locator.evaluate(node => node.scrollIntoView({ behavior: 'instant' }));
+        const open = async () => {
+          await frame.locator('#open-browser').click();
+          await waitForOpened(host, frame);
+          assert.equal(await frame.locator('#error').textContent(), '');
+          return session.urls.at(-1);
+        };
+        await host.setViewportSize({ width: 366, height: 900 });
+        for (const item of await frame.locator('summary').all()) await item.click();
+        const original = at(frame, '继续阅读');
+        await visit(original);
+        const before = await top(original);
+        const url = await open();
+        const prefs = session.calls.find(call => call.request.name === openTool).request.arguments.preferences;
+        assert.deepEqual(Object.keys(prefs.position).sort(), ['fraction', 'line', 'offset', 'ratio', 'signature']);
+        assert.ok(Object.values(prefs.position).every(Number.isFinite));
+        assert.equal(prefs.position.line, text.split('\n').indexOf('继续阅读这一段。') + 1);
+        assert.match(url, /^http:\/\/127\.0\.0\.1:\d+\/[A-Za-z0-9_-]{32}\/$/);
+        await withBrowserPage(url, async ({ page }) => {
+          assert.deepEqual(await openTitles(page), ['目录一', '目录二']);
+          assert.ok(Math.abs(await top(at(page, '继续阅读')) - before) < 1);
+          assert.equal(await page.locator('#return-position').isVisible(), false);
+          const newer = at(page, '浏览器的新位置');
+          await visit(newer);
+          await page.waitForFunction(line =>
+            JSON.parse(localStorage.getItem('markdown-preview:positions') || '[]')[0]?.line === line,
+          text.split('\n').indexOf('浏览器的新位置。') + 1, { timeout });
+          await page.reload();
+          assert.deepEqual(await openTitles(page), []);
+          assert.ok(Math.abs(await top(newer)) < 1);
+          // An explicit open beats an older browser bookmark, even at the top.
+          await frame.locator('#toggle-source').click();
+          await visit(frame.locator('#source span').filter({ hasText: '继续阅读' }));
+          await page.goto(await open());
+          assert.equal(await page.locator('#source').isVisible(), false);
+          assert.deepEqual(await openTitles(page), ['目录一', '目录二']);
+          assert.ok(Math.abs(await top(at(page, '继续阅读'))) < 1);
+          await frame.locator('main').evaluate(el => el.scrollTo({ top: 0, behavior: 'instant' }));
+          await page.goto(await open());
+          assert.equal(await page.locator('main').evaluate(el => el.scrollTop), 0);
+          assert.deepEqual(await openTitles(page), []);
+        });
+      });
+      return { viaMcp: true, expandedPath: true, reloadIndependent: true, sourceAndTop: true };
+    });
+
+    await check('A new loopback session can reopen the same paragraph without copying the secret URL', async () => {
+      const document = await openDocument('http-resume', markdown('阅读进度', 'HTTP_RESUME'));
+      const open = resourceUri => previews.open({
+        path: document.file, name: document.output.name, resourceUri
+      });
+      const first = await open(document.output.resourceUri);
+      await withBrowserPage(first.url, async ({ page }) => {
+        const target = page.locator('#content p').filter({ hasText: 'Paragraph 38 ' });
+        await page.locator('#content .mermaid svg').waitFor({ timeout });
+        await target.evaluate(node => node.scrollIntoView({ behavior: 'instant' }));
+        await page.waitForFunction(() => localStorage.getItem('markdown-preview:positions'), undefined, { timeout });
+        const second = await open('codex-resource://new-handle');
+        assert.notEqual(first.url, second.url);
+        await page.goto(second.url);
+        await page.locator('#content .mermaid svg').waitFor({ timeout });
+        await page.waitForFunction(() => {
+          const target = [...document.querySelectorAll('#content p')].find(node => node.textContent.includes('Paragraph 38 '));
+          return Math.abs(target.getBoundingClientRect().top - target.closest('main').getBoundingClientRect().top) < 1;
+        }, undefined, { timeout });
+        await page.evaluate(() => {
+          Object.defineProperty(navigator, 'clipboard', { value: { writeText: async value => { window.copied = value; } } });
+        });
+        await page.locator('#content h2 button.copy-heading').click();
+        assert.equal(await page.evaluate(() => window.copied), '[Destination section](#destination-section)');
+        await page.locator('.mermaid[data-reader-zoom]').click();
+        await page.locator('dialog[open] img').evaluate(img => img.decode());
+        await page.keyboard.press('Escape');
+        assert.equal(await page.locator('dialog[open]').count(), 0);
+      });
+      return { newSession: true, position: true, localFragment: true, diagram: true };
     });
 
     await check('The actual HTTP page refreshes ordinary and atomic saves while preserving reading state', async () => {

@@ -242,7 +242,7 @@ const markdown = '# Resizable document\n\n' + Array.from({ length: 45 }, (_, ind
       return { updatesAndThemePreserved: true, sourceModePreserved: true, differentResourceWidth: 200 };
     });
 
-    await check('Viewport constraints and the 700px stacked layout preserve the preferred desktop width', async () => {
+    await check('Viewport constraints and the 700px popover preserve the preferred desktop width', async () => {
       await withEmbedded(async ({ host, frame, setWidth }) => {
         await resize(host, frame, 900);
         await setWidth(760);
@@ -260,9 +260,13 @@ const markdown = '# Resizable document\n\n' + Array.from({ length: 45 }, (_, ind
         await waitWidth(frame, 900);
         await setWidth(700);
         assert.equal(await frame.locator('#toc-resizer').isVisible(), false);
-        const stacked = await geometry(frame);
-        closeTo(stacked.toc.width, stacked.reader.width, 'Narrow layout keeps the TOC above the document');
-        assert.ok(stacked.main.y >= stacked.toc.bottom - 1);
+        await visible(frame, false);
+        const before = await geometry(frame);
+        await frame.locator('#toggle-toc').click();
+        const opened = await geometry(frame);
+        assert.ok(opened.toc.width > 0 && opened.toc.width < opened.reader.width);
+        assert.deepEqual(opened.main, before.main, 'Opening the popover must not shift or shrink the document');
+        assert.equal(await frame.locator('.toc-shade').isVisible(), true);
         await host.screenshot({ path: path.join(directory, 'embedded-narrow.png') });
         await setWidth(1100);
         await waitWidth(frame, 900);
@@ -281,6 +285,72 @@ const markdown = '# Resizable document\n\n' + Array.from({ length: 45 }, (_, ind
         await waitWidth(frame, 900);
       });
       return { desktopPreference: 900, temporaryClamp: true, exactBreakpoint: 700, narrowTransitionCancelsDrag: true };
+    });
+
+    await check('The outline follows reading and keeps a clicked near-end heading selected', async () => {
+      await withEmbedded(async ({ host, frame }) => {
+        const current = frame.locator('#toc a[aria-current="location"]');
+        const section = frame.locator('#content h2').nth(27);
+        await section.evaluate(node => node.scrollIntoView({ behavior: 'instant' }));
+        await current.filter({ hasText: 'Section 27 ' }).waitFor({ timeout });
+        assert.equal(await current.count(), 1);
+        assert.ok(await current.evaluate(node => {
+          const row = node.getBoundingClientRect(), pane = node.closest('aside').getBoundingClientRect();
+          return row.top >= pane.top && row.bottom <= pane.bottom;
+        }));
+        const position = () => section.evaluate(node => node.getBoundingClientRect().top);
+        const before = await position();
+        for (let i = 0; i < 2; i++) {
+          await frame.locator('#toggle-toc').click();
+          closeTo(await position(), before, 'Changing sidebar visibility retains the reading position');
+        }
+        await frame.locator('#toc a').filter({ hasText: 'Section 43 ' }).click();
+        await frame.locator('#content h2[data-reader-target]').filter({ hasText: 'Section 43 ' }).waitFor({ timeout });
+        await frame.locator('#content h2[data-reader-target]').waitFor({ state: 'detached', timeout });
+        assert.match(await current.innerText(), /Section 43 /);
+        await frame.locator('#toggle-source').click();
+        assert.match(await frame.locator('#source .source-target').innerText(), /Section 43 /);
+        assert.match(await current.innerText(), /Section 43 /);
+        await frame.locator('#toggle-source').click();
+        assert.match(await current.innerText(), /Section 43 /);
+        await host.mouse.move(980, 580);
+        await host.mouse.wheel(0, -450);
+        await frame.waitForFunction(() => !document.querySelector('nav [aria-current]').textContent.includes('Section 43 '),
+          undefined, { timeout });
+        assert.equal(await current.count(), 1);
+      });
+      return { followsScroll: true, nearEnd: true, transientArrival: true };
+    });
+
+    await check('Narrow TOC supports keyboard, outside click and navigation without stealing viewport height', async () => {
+      await withEmbedded(async ({ host, frame, setWidth }) => {
+        await setWidth(420);
+        await visible(frame, false);
+        const button = frame.locator('#toggle-toc');
+        const before = (await geometry(frame)).main;
+        await button.press('Enter');
+        await visible(frame, true);
+        assert.equal(await frame.evaluate(() => document.activeElement.matches('nav a[aria-current]')), true);
+        await host.keyboard.press('Escape');
+        await visible(frame, false);
+        assert.equal(await frame.evaluate(() => document.activeElement.id), 'toggle-toc');
+        await button.click();
+        await frame.locator('.toc-shade').click({ position: { x: 385, y: 42 } });
+        await visible(frame, false);
+        await button.click();
+        await frame.locator('#toc a').filter({ hasText: 'Section 30 ' }).click();
+        await visible(frame, false);
+        assert.deepEqual((await geometry(frame)).main, before);
+        assert.match(await frame.evaluate(() => document.activeElement.textContent.trim().slice(0, 15)), /^Section 30 /);
+        await button.press('Enter');
+        assert.match(await frame.evaluate(() => document.activeElement.textContent), /^Section 30 /);
+        await host.keyboard.press('Enter');
+        await visible(frame, false);
+        assert.equal(await frame.evaluate(() => localStorage.getItem('markdown-preview:toc')), null);
+        await setWidth(1100);
+        await visible(frame, true);
+      });
+      return { esc: true, dismissOutside: true, selectedRowInView: true, preservesPreference: true };
     });
 
     await check('Keyboard users can resize and collapse the separator without losing a usable focus target', async () => {
@@ -340,7 +410,7 @@ const markdown = '# Resizable document\n\n' + Array.from({ length: 45 }, (_, ind
         await frame.locator('#open-browser').click();
         await frame.waitForFunction(() => !document.getElementById('open-browser').disabled, undefined, { timeout });
         assert.equal(calls.length, 1);
-        assert.deepEqual(calls[0].arguments.preferences, { tocVisible: true },
+        assert.deepEqual(calls[0].arguments.preferences, { tocVisible: true, position: { ratio: 0 } },
           'The embedded width must not be transferred to a browser session');
         assert.equal(urls.length, 1);
         const page = await context.newPage();

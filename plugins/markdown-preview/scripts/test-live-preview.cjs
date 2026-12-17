@@ -147,7 +147,15 @@ const markdown = (title, marker) => '# ' + title + '\n\n' + marker + '\n\n## ' +
     assert.equal(await frame.locator('#source').textContent(), output.text);
     assert.equal(await frame.locator('#name').textContent(), output.name);
     assert.equal(await frame.locator('#content').innerHTML(), output.html);
-    assert.equal(await frame.locator('#toc').innerHTML(), output.toc);
+    // Only the reader knows which section is in view. Keep comparing the
+    // complete server outline independently of that single live attribute.
+    await frame.locator('#toc a[aria-current="location"]').waitFor({ state: 'attached', timeout });
+    const outline = await frame.locator('#toc').evaluate(toc => {
+      const copy = toc.cloneNode(true);
+      copy.querySelector('a[aria-current="location"]').removeAttribute('aria-current');
+      return copy.innerHTML;
+    });
+    assert.equal(outline, output.toc);
   };
 
   try {
