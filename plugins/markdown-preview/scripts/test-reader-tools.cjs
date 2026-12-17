@@ -141,7 +141,7 @@ test('Return is a single in-document step and ignores failed links, new files an
     assert.equal((await back.innerText()).trim(), '返回原处');
     assert.equal(await back.locator('svg').isVisible(), width > 336);
     assert.deepEqual(await browserButton(), initialButton);
-    assert.equal(await height(), initialHeight);
+    assert.equal(await height(), initialHeight, 'Toolbar height changed at ' + width + 'px');
     assert.ok(Math.abs(await top(page.locator('article h2').first()) - 20) < 1);
     await back.press('Enter');
     assert.equal(await scroll(), before);
@@ -168,6 +168,26 @@ test('Return is a single in-document step and ignores failed links, new files an
   assert.equal(await scroll(), 0);
   const fragment = await open(text, 'fragment', '#' + encodeURIComponent('目标'));
   assert.equal(await fragment.locator('#return-position').isVisible(), false);
+});
+
+test('Wider system glyphs keep the full return label and browser action on one row', async t => {
+  const { page } = await preview(t, '# 开头\n\n[跳转](#目标)\n\n' + paragraphs(12) + '## 目标\n\n' + paragraphs(8));
+  // Exercise wider fallback metrics without depending on fonts installed on the runner.
+  await page.addStyleTag({ content: `
+    body > header button { letter-spacing: .45px }
+    body > header #open-browser::after { letter-spacing: 3px }
+  ` });
+  await page.getByRole('link', { name: '跳转' }).click();
+  await page.getByRole('button', { name: '返回原处' }).waitFor();
+  for (const width of [250, 270, 271, 280, 300, 301, 315, 316, 317, 318, 320, 336, 337, 360, 361]) {
+    await page.setViewportSize({ width, height: 530 });
+    const buttons = await page.locator('header button').evaluateAll(nodes => nodes.map(node => ({
+      label: node.innerText.trim(), top: node.offsetTop, right: node.getBoundingClientRect().right
+    })));
+    assert.deepEqual(buttons.map(item => item.label), ['目录', '查看源码', '返回原处', '在浏览器打开']);
+    assert.ok(buttons.every(item => item.top === buttons[0].top && item.right <= width),
+      'Toolbar wrapped or overflowed at ' + width + 'px');
+  }
 });
 
 test('Return follows a saved insertion, reopens the original disclosure and restores the source view', async t => {

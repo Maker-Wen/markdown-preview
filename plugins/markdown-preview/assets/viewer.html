@@ -87,6 +87,11 @@
 
       body > header #open-browser::after {
         content: "↗" / "";
+        /* The fallback arrow can take a full em on Linux. Reserve a stable
+           slot so its glyph width cannot push the action onto a new row. */
+        display: inline-flex;
+        justify-content: center;
+        width: 11px;
         margin-inline-start: 5px;
         font: 14px/1 system-ui;
       }
@@ -1314,9 +1319,15 @@
         }
       }
 
+      @media (max-width:360px) {
+        body > header > .reader-actions > button {
+          padding-inline: 7px;
+        }
+      }
+
       @media (max-width:300px) {
         body > header > .reader-actions > button {
-          padding-inline: 4px;
+          padding-inline: 3px;
         }
       }
 
