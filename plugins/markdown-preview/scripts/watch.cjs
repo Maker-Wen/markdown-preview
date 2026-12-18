@@ -2,7 +2,7 @@
 const fs = require('node:fs');
 const fsp = require('node:fs/promises');
 const path = require('node:path');
-const { randomBytes } = require('node:crypto');
+const { createHash, randomBytes } = require('node:crypto');
 const { readRegularFile } = require('./files.cjs');
 
 function fingerprint(stat) {
@@ -59,7 +59,10 @@ function createDocumentWatches({ render, idleMs = 5 * 60 * 1000 } = {}) {
 
   async function renderSnapshot({ path: file, name, resourceUri }, source) {
     const rendered = await render(file, source.text);
-    return { name, resourceUri, text: source.text, ...rendered, bytes: source.bytes };
+    // Resource handles and watch tokens can change between opens of the
+    // same file. Never send the canonical path to the reader for storage.
+    const documentKey = createHash('sha256').update(file).digest('hex');
+    return { name, resourceUri, documentKey, text: source.text, ...rendered, bytes: source.bytes };
   }
 
   async function update(session) {

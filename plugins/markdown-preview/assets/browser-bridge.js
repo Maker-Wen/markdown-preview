@@ -27,6 +27,7 @@
       return {
         surface: 'browser',
         initialDocument: window.markdownBrowser?.document,
+        initialPosition: window.markdownBrowser?.position,
         tocVisible: window.markdownBrowser?.tocVisible ?? true
       };
     },

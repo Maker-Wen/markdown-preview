@@ -10,14 +10,37 @@ window.initializeReader = function initializeReader({ nodes, host, mermaid }) {
   let suspended = false;
   const expiredWatches = new Set();
   let browserRequest;
-  const disclosures = createDisclosureState($('content'));
+  let previousLocation;
+  const code = createCodeCopy($('content'), $('code-actions'));
+  const disclosures = createDisclosureState($('content'), code);
   const reading = createReadingPosition($('main'), $('content'));
+  const navigation = createReaderNavigation({
+    main: $('main'), content: $('content'), source: $('source'), toc: $('toc'), pane: $('toc-pane'),
+    reading, code, disclosures
+  });
+  const progress = createReadingHistory({ main: $('main'), content: $('content'), source: $('source'), navigation });
+  const resetHeadingCopy = createHeadingCopy($('content'), $('heading-feedback'), $('heading-link'));
+  let draftActions;
+  const images = createImageViewer($('content'), $('image-viewer'), () => draftActions?.sync());
+  const refreshTables = createTableHeaders($('main'), $('content'));
   const appearance = createReaderAppearance(refreshTheme);
   const tocLayout = createTocLayout({
     reader: $('reader'), separator: $('toc-resizer'), toggle: $('toggle-toc'),
+    main: $('main'), pane: $('toc-pane'), shade: $('toc-shade'), navigation,
     saveVisibility: visible => savePreference('toc', visible ? 'visible' : 'hidden')
   });
   $('open-browser').hidden = typeof host.openBrowser !== 'function';
+
+  function refreshControls(sameFile) {
+    if (!sameFile) setPreviousLocation();
+    else if (previousLocation) previousLocation.link = null;
+    resetHeadingCopy();
+    draftActions?.reset();
+    images.refresh();
+    code.refresh(sameFile);
+    refreshTables();
+    navigation.replace();
+  }
 
   function stopWatching() {
     if (watching) clearTimeout(watching.timer);
@@ -111,6 +134,9 @@ window.initializeReader = function initializeReader({ nodes, host, mermaid }) {
   }
 
   function suspend() {
+    progress.flush();
+    // Pausing keeps the same document and any in-flight draft requests.
+    draftActions?.dismiss();
     tocLayout.cancel();
     reading.cancelRestore();
     suspended = true;
@@ -121,6 +147,7 @@ window.initializeReader = function initializeReader({ nodes, host, mermaid }) {
   function resume() {
     if (!suspended) return;
     suspended = false;
+    draftActions?.sync();
     if (documentOutput) {
       watchDocument(documentOutput);
       // A font wait retired by pagehide still needs a drawing in the current view.
@@ -146,6 +173,7 @@ window.initializeReader = function initializeReader({ nodes, host, mermaid }) {
   }
 
   function refreshTheme(dark) {
+    if (documentOutput) code.remeasure();
     mermaid.initialize({
       startOnLoad: false,
       securityLevel: 'strict',
@@ -183,17 +211,18 @@ window.initializeReader = function initializeReader({ nodes, host, mermaid }) {
     $('source').replaceChildren(fragment);
   }
 
-  function setSourceMode(source) {
+  function setSourceMode(source, follow) {
     // Changing views retires the previous diagram's error and scroll continuation.
     generation++;
+    draftActions?.dismiss();
     reading.reset();
-    $('source').hidden = !source;
-    $('content').hidden = source;
-    $('toggle-source').querySelector('.button-label').textContent = source ? '返回阅读' : '查看源码';
+    $('toggle-source').querySelector('.button-label').textContent = source ? '查看正文' : '查看源码';
     $('toggle-source').setAttribute('aria-pressed', String(source));
+    return navigation.changeView(source, follow);
   }
 
   function showReadError(message) {
+    progress.close();
     generation++;
     stopWatching();
     documentOutput = null;
@@ -205,15 +234,17 @@ window.initializeReader = function initializeReader({ nodes, host, mermaid }) {
     $('content').replaceChildren();
     $('toc').replaceChildren();
     $('source').textContent = '';
+    refreshControls();
+    tocLayout.dismiss();
   }
 
   async function renderDiagrams(id = generation) {
     if (suspended || $('content').hidden || !diagrams.length) return;
     let drawing;
+    const nodes = [];
     try {
       await document.fonts.ready;
       if (suspended || id !== generation || $('content').hidden) return;
-      const nodes = [];
       for (const diagram of diagrams) {
         if (diagram.source || diagram.node.closest('details:not([open])')) continue;
         // Save the original before Mermaid mutates it. Further toggle events
@@ -232,10 +263,13 @@ window.initializeReader = function initializeReader({ nodes, host, mermaid }) {
       }
     } finally {
       if (drawing) activeDraws.delete(drawing);
+      for (const node of nodes) {
+        if (node.isConnected && node.querySelector('svg')) images.enable(node);
+      }
     }
   }
 
-  async function acceptDocument(output) {
+  async function acceptDocument(output, initialPosition) {
     // Adapter read failures are values, including an explicitly empty message.
     if (output instanceof Error) {
       showReadError(output.message);
@@ -255,15 +289,19 @@ window.initializeReader = function initializeReader({ nodes, host, mermaid }) {
     if (documentOutput?.watchId && documentOutput.watchId === output.watchId
       && output.revision < documentOutput.revision) return;
 
-    const sameFile = documentOutput?.resourceUri === output.resourceUri;
-    if (!sameFile) tocLayout.reset();
+    const sameFile = documentOutput?.resourceUri === output.resourceUri
+      && documentOutput.documentKey === output.documentKey;
+    if (!sameFile) {
+      progress.close();
+      tocLayout.reset();
+    }
     const scroll = sameFile ? $('main').scrollTop : 0;
     documentOutput = output;
     watchDocument(output);
-    await paintDocument(scroll, sameFile);
+    await paintDocument(scroll, sameFile, initialPosition);
   }
 
-  function paintDocument(scroll, sameFile) {
+  function paintDocument(scroll, sameFile, initialPosition) {
     const output = documentOutput;
     $('open-browser').disabled = Boolean(browserRequest);
     $('name').textContent = output.name;
@@ -272,26 +310,48 @@ window.initializeReader = function initializeReader({ nodes, host, mermaid }) {
     setError('');
     const previous = sameFile && reading.capture();
     const matches = disclosures.replace(output.html, sameFile);
-    const position = reading.resolve(previous, matches);
     diagrams = Array.from($('content').querySelectorAll('.mermaid'), node => ({ node, source: null }));
     $('toc').innerHTML = output.toc || '<p>此文档没有标题。</p>';
+    refreshControls(sameFile);
+    const id = !sameFile && fragment();
+    const position = sameFile ? reading.resolve(previous, matches) : progress.open(output, id ? undefined : initialPosition);
     setWatchStatus(watching?.message, watching?.detail);
-    return drawAndRestore(scroll, position);
+    if (!sameFile) {
+      reading.reset();
+      if (id) return revealHeading(id);
+    }
+    return drawAndRestore(scroll, position, !sameFile && Boolean(position));
   }
 
-  async function drawAndRestore(scroll, position) {
+  async function waitForLayout() {
+    const pending = [...$('content').querySelectorAll('img')].filter(img => !img.complete);
+    await Promise.allSettled([document.fonts.ready, ...pending.map(img => img.decode())]);
+  }
+
+  async function drawAndRestore(scroll, position, reopening = false) {
     const id = ++generation;
     activeDraws.clear();
     const realign = reading.restore(scroll, position);
+    if (reopening) progress.restored();
     await renderDiagrams(id);
-    if (id === generation) realign();
+    if (reopening) await waitForLayout();
+    if (id !== generation) return;
+    const aligned = realign();
+    if (reopening && aligned) progress.restored();
   }
 
   document.addEventListener('copy', event => {
+    if ($('heading-link').open) return;
     const selection = window.getSelection();
     if (!selection?.rangeCount || selection.isCollapsed || !event.clipboardData) return;
     const range = selection.getRangeAt(0);
-    if (!$('source').contains(range.commonAncestorContainer)) return;
+    // A whole code selection from the clipboard fallback also needs the last
+    // newline, which the browser's visual selection can omit.
+    const node = range.startContainer;
+    const fullCode = node === range.endContainer && node.nodeType === Node.ELEMENT_NODE
+      && node.matches('.reader-code > pre, .reader-code > pre > code')
+      && range.startOffset === 0 && range.endOffset === node.childNodes.length;
+    if (!fullCode && !$('source').contains(range.commonAncestorContainer)) return;
     event.clipboardData.setData('text/plain', range.cloneContents().textContent);
     event.preventDefault();
   });
@@ -303,9 +363,10 @@ window.initializeReader = function initializeReader({ nodes, host, mermaid }) {
   }, true);
 
   $('toggle-source').addEventListener('click', () => {
-    const source = $('source').hidden;
-    setSourceMode(source);
-    if (!source) renderDiagrams();
+    const show = $('source').hidden;
+    const realign = setSourceMode(show, true);
+    if (show) realign();
+    else alignAfterDiagrams(realign);
   });
 
   $('open-browser').addEventListener('click', async () => {
@@ -317,7 +378,7 @@ window.initializeReader = function initializeReader({ nodes, host, mermaid }) {
       setError('');
       await host.openBrowser({
         name: documentOutput.name, resourceUri: request.resourceUri
-      }, { tocVisible: $('reader').dataset.toc !== 'hidden' });
+      }, { tocVisible: tocLayout.sidebarVisible(), position: progress.capture({ followCodeLine: true }) });
     } catch (error) {
       if (documentOutput?.resourceUri === request.resourceUri) setError('无法打开浏览器：' + error.message);
     } finally {
@@ -326,16 +387,64 @@ window.initializeReader = function initializeReader({ nodes, host, mermaid }) {
     }
   });
 
-  async function revealHeading(id) {
+  async function alignAfterDiagrams(realign) {
+    await renderDiagrams();
+    // A manual expansion may already be drawing a chart above this position.
+    if (activeDraws.size) await Promise.allSettled(activeDraws);
+    await waitForLayout();
+    realign();
+  }
+
+  function fragment() {
+    if (!location.hash) return;
+    try {
+      const id = decodeURIComponent(location.hash.slice(1));
+      if ($('content').querySelector('[id="' + CSS.escape(id) + '"]')) return id;
+    } catch {
+      // Ignore incomplete URL escapes in a host-provided fragment.
+    }
+  }
+
+  window.addEventListener('hashchange', () => {
+    const id = fragment();
+    if (id) revealHeading(id);
+  });
+
+  function setPreviousLocation(location) {
+    previousLocation = location;
+    $('return-position').hidden = !location;
+  }
+
+  $('return-position').addEventListener('click', () => {
+    if (!previousLocation) return;
+    const { position, inSource, link } = previousLocation;
+    setPreviousLocation();
+    tocLayout.dismiss();
+    reading.reset();
+    if ($('source').hidden === inSource) setSourceMode(inSource, false);
+    const target = progress.resolve(position, true);
+    const realign = reading.restore(0, target);
+    navigation.arrive();
+    if (link?.checkVisibility()) link.focus({ preventScroll: true });
+    else $('toggle-toc').focus({ preventScroll: true });
+    if (inSource) realign();
+    else alignAfterDiagrams(realign);
+  });
+
+  function revealHeading(id, link) {
     const heading = $('content').querySelector('[id="' + CSS.escape(id) + '"]');
     if (!heading) throw new Error('没有找到链接指向的标题。');
-    if ($('content').hidden) setSourceMode(false);
+    const scroll = $('main').scrollTop;
+    const origin = link && { position: progress.capture(), inSource: !$('source').hidden, link };
+    if ($('content').hidden) setSourceMode(false, false);
     disclosures.reveal(heading);
-    const realign = reading.jumpTo(heading);
-    await renderDiagrams();
-    // A manual expansion may already be drawing a chart above this link.
-    if (activeDraws.size) await Promise.allSettled(activeDraws);
-    realign();
+    if (tocLayout.dismiss()) {
+      heading.tabIndex = -1;
+      heading.focus({ preventScroll: true });
+    }
+    const realign = reading.jumpTo(heading, navigation.arrive);
+    if (origin && (origin.inSource || Math.abs(scroll - $('main').scrollTop) > 1)) setPreviousLocation(origin);
+    return alignAfterDiagrams(realign);
   }
 
   document.addEventListener('click', async event => {
@@ -351,7 +460,7 @@ window.initializeReader = function initializeReader({ nodes, host, mermaid }) {
       if (link.dataset.filePath) {
         await host.openFile(link.dataset.filePath);
       } else if (href.startsWith('#')) {
-        await revealHeading(decodeURIComponent(href.slice(1)));
+        await revealHeading(decodeURIComponent(href.slice(1)), link);
       } else {
         await host.openLink(href);
       }
@@ -362,18 +471,21 @@ window.initializeReader = function initializeReader({ nodes, host, mermaid }) {
 
   window.addEventListener('pagehide', suspend);
   window.addEventListener('pageshow', resume);
-  const { initialDocument, tocVisible, initialAppearance, surface } = host.connect(acceptDocument, appearance.update);
+  const { initialDocument, initialPosition, tocVisible, initialAppearance, surface } =
+    host.connect(acceptDocument, appearance.update, draft => {
+      draftActions = createDraftActions({ content: $('content'), source: $('source'), button: $('add-to-chat'),
+        feedback: $('draft-feedback'), viewer: images, name: () => documentOutput.name, draft });
+      if (!suspended) draftActions.sync();
+    });
   document.documentElement.dataset.surface = surface === 'browser' ? 'browser' : 'embedded';
   const savedToc = readPreference('toc', ['visible', 'hidden']);
-  tocLayout.setVisible(typeof tocVisible === 'boolean'
-    ? tocVisible
-    : savedToc === null ? !matchMedia('(max-width:700px)').matches : savedToc === 'visible');
+  tocLayout.setVisible(typeof tocVisible === 'boolean' ? tocVisible : savedToc !== 'hidden');
   appearance.update(initialAppearance);
   appearance.refresh();
-  acceptDocument(initialDocument);
+  acceptDocument(initialDocument, initialPosition);
 };
 
-function createDisclosureState(content) {
+function createDisclosureState(content, code) {
   // Native details.open changes on interaction. Keep only the original source default.
   const openByDefault = new WeakSet();
 
@@ -412,17 +524,27 @@ function createDisclosureState(content) {
     }
     const block = matches.get(focused);
     if (block) {
-      const visible = disclosurePath(block).find(parent => !parent.open) || block;
+      const visible = firstClosed(block) || block;
       visible.firstElementChild.focus({ preventScroll: true });
     }
     return matches;
   }
 
-  function reveal(target) {
-    for (const block of disclosurePath(target)) block.open = true;
+  function firstClosed(target) {
+    return disclosurePath(target).find(block => !block.open);
   }
 
-  return { replace, reveal };
+  function reveal(target) {
+    let changed = false;
+    for (const block of disclosurePath(target)) {
+      if (block.open || block.firstElementChild === target) continue;
+      block.open = true;
+      changed = true;
+    }
+    if (changed) code.layout();
+  }
+
+  return { replace, reveal, firstClosed };
 }
 
 // Outermost first, both when following a link and when finding the first visible summary.
@@ -450,9 +572,12 @@ function createReadingPosition(main, content) {
     if (pending && main.scrollTop !== pending.top) cancelRestore();
   });
 
-  function jumpTo(heading) {
+  function jumpTo(heading, arrive) {
     jumpTarget = heading;
-    const jump = () => heading.scrollIntoView({ block: 'start', behavior: 'instant' });
+    const jump = () => {
+      heading.scrollIntoView({ block: 'start', behavior: 'instant' });
+      arrive(heading);
+    };
     jump();
     return afterDraw(() => {
       // Near the end of a document the first jump can stop short. A new chart
@@ -472,20 +597,33 @@ function createReadingPosition(main, content) {
     const pane = main.getBoundingClientRect();
     const rect = jumpTarget?.getBoundingClientRect();
     const x = pane.left + pane.width / 2;
-    let y = pane.top + 24;
+    const y = pane.top + 24;
     let target = rect && rect.height && rect.top >= pane.top && rect.bottom <= pane.bottom
       ? jumpTarget : document.elementFromPoint(x, y);
     const block = target?.closest('details');
     if (!block) return;
-    // A point in the 1em paragraph gap hits the container. Sample just below it.
-    if (target === block) {
-      y += 20;
-      const next = document.elementFromPoint(x, y);
+    // Look past a paragraph gap. If the center falls beside a short table
+    // or on its border, sample inside the row instead.
+    if (target === block || target.tagName === 'TABLE') {
+      let sampleX = x, sampleY = y + 20;
+      for (const table of block.querySelectorAll('table')) {
+        const bounds = table.getBoundingClientRect();
+        if (bounds.top > sampleY || bounds.bottom <= y) continue;
+        sampleX = bounds.left + bounds.width / 2;
+        sampleY = Math.max(bounds.top + 2, Math.min(y, bounds.bottom - 2));
+        break;
+      }
+      const next = document.elementFromPoint(sampleX, sampleY);
       if (next?.closest('details') === block) target = next;
     }
-    // A narrow table can leave the center of the pane to the right of its cells.
-    if (target.tagName === 'TABLE') {
-      target = document.elementFromPoint(target.getBoundingClientRect().left + 1, y) || target;
+    // A pinned header is still the first source row. Track the first
+    // visible body row so a save cannot jump back to the start of a table.
+    const head = target.closest('thead.pinned');
+    if (head) {
+      const bounds = head.getBoundingClientRect();
+      const table = head.closest('table').getBoundingClientRect();
+      const next = document.elementFromPoint(table.left + table.width / 2, bounds.bottom + 8);
+      if (next?.closest('table') === head.parentElement) target = next;
     }
     const anchor = target.closest(headings + ',p,li,pre,tr');
     // A section can change heading level without changing its name.
@@ -548,7 +686,13 @@ function createReadingPosition(main, content) {
 
   function restore(scroll, position) {
     function align() {
-      const top = position ? main.scrollTop + position.node.getBoundingClientRect().top - position.top : scroll;
+      let top = scroll;
+      if (position?.node) {
+        const rect = position.node.getBoundingClientRect();
+        top = main.scrollTop + rect.top - position.top + rect.height * (position.fraction || 0);
+      } else if (position?.ratio) {
+        top = position.ratio * (main.scrollHeight - main.clientHeight);
+      }
       main.scrollTo({ top, behavior: 'instant' });
     }
     align();
@@ -564,15 +708,17 @@ function createReadingPosition(main, content) {
     return () => {
       if (pending !== request) return;
       // The pane can move before its scroll event is delivered.
-      if (main.scrollTop === request.top) align();
+      const current = main.scrollTop === request.top;
+      if (current) align();
       cancelRestore();
+      return current;
     };
   }
 
   return { capture, resolve, restore, cancelRestore, jumpTo, reset };
 }
 
-function createTocLayout({ reader, separator, toggle, saveVisibility }) {
+function createTocLayout({ reader, separator, toggle, main, pane, shade, navigation, saveVisibility }) {
   const defaultWidth = 200;
   // Operable-pane floors, not a comfortable reading width or a fixed TOC maximum.
   const minimumWidth = 120;
@@ -580,6 +726,8 @@ function createTocLayout({ reader, separator, toggle, saveVisibility }) {
   const collapseWidth = 60;
   const narrow = matchMedia('(max-width:700px)');
   let preferredWidth = defaultWidth;
+  // A popover is temporary. Opening it must not change the desktop preference.
+  let popup = false;
   let visible = true;
   let drag;
 
@@ -589,8 +737,9 @@ function createTocLayout({ reader, separator, toggle, saveVisibility }) {
   function draw() {
     const width = clampWidth(drag ? drag.width : preferredWidth);
     reader.style.setProperty('--toc-width', width + 'px');
-    reader.dataset.toc = visible ? 'visible' : 'hidden';
-    toggle.setAttribute('aria-expanded', String(visible));
+    const expanded = narrow.matches ? popup : visible;
+    reader.dataset.toc = expanded ? 'visible' : 'hidden';
+    toggle.setAttribute('aria-expanded', String(expanded));
     separator.hidden = !visible || narrow.matches;
     separator.setAttribute('aria-valuemax', String(maximumWidth()));
     separator.setAttribute('aria-valuenow', String(visible ? Math.round(width) : 0));
@@ -600,6 +749,20 @@ function createTocLayout({ reader, separator, toggle, saveVisibility }) {
   function focusAfterCollapse() {
     if (!visible) toggle.focus({ preventScroll: true });
   }
+
+  function dismiss() {
+    if (!popup) return false;
+    popup = false;
+    draw();
+    return true;
+  }
+
+  shade.addEventListener('click', () => {
+    if (dismiss()) toggle.focus({ preventScroll: true });
+  });
+  document.addEventListener('focusin', event => {
+    if (popup && event.target !== toggle && !pane.contains(event.target)) dismiss();
+  });
 
   function finish(commit) {
     if (!drag) return;
@@ -658,10 +821,10 @@ function createTocLayout({ reader, separator, toggle, saveVisibility }) {
   }
   window.addEventListener('blur', () => finish(false));
   document.addEventListener('keydown', event => {
-    if (event.key === 'Escape' && drag) {
-      event.preventDefault();
-      finish(false);
-    }
+    if (event.key !== 'Escape' || (!drag && !popup)) return;
+    event.preventDefault();
+    finish(false);
+    if (dismiss()) toggle.focus({ preventScroll: true });
   });
 
   separator.addEventListener('keydown', event => {
@@ -682,19 +845,41 @@ function createTocLayout({ reader, separator, toggle, saveVisibility }) {
     focusAfterCollapse();
   });
 
-  toggle.addEventListener('click', () => {
+  toggle.addEventListener('click', event => {
     finish(false);
+    if (narrow.matches) {
+      popup = !popup;
+      draw();
+      if (popup) {
+        navigation.sync(true);
+        if (event.detail === 0) {
+          const current = pane.querySelector('[aria-current]') || pane.querySelector('a') || pane;
+          current.focus({ preventScroll: true });
+        }
+      }
+      return;
+    }
+    const anchor = main.scrollTop && navigation.topBlock();
     visible = !visible;
     draw();
+    if (anchor) main.scrollBy({ top: anchor.node.getBoundingClientRect().top - anchor.top, behavior: 'instant' });
+    navigation.sync(true);
     saveVisibility(visible);
   });
   narrow.addEventListener('change', () => {
     finish(false);
+    popup = false;
+    if (pane.contains(document.activeElement) || document.activeElement === separator) {
+      toggle.focus({ preventScroll: true });
+    }
     draw();
+    navigation.sync(true);
   });
   new ResizeObserver(() => draw()).observe(reader);
 
   return {
+    dismiss,
+    sidebarVisible() { return visible; },
     setVisible(value) {
       finish(false);
       visible = value;
@@ -702,9 +887,10 @@ function createTocLayout({ reader, separator, toggle, saveVisibility }) {
     },
     reset() {
       finish(false);
+      popup = false;
       preferredWidth = defaultWidth;
       draw();
     },
-    cancel() { finish(false); }
+    cancel() { finish(false); dismiss(); }
   };
 }
