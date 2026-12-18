@@ -158,7 +158,13 @@ function createBrowserPreviews({ watches, buildHtml, openBrowser, idleMs = 5 * 6
       if (action) body = await jsonBody(request);
       const work = session.queue.then(async () => {
         ensureActive(session);
-        if (!action) return buildHtml(session.output, session.preferences);
+        if (!action) {
+          const html = await buildHtml(session.output, session.preferences);
+          // Only the initial navigation is a handoff. A reload or another
+          // tab using this URL should pick up the browser's own progress.
+          delete session.preferences.position;
+          return html;
+        }
         if (action === 'open-file') throw failure('浏览器预览不支持打开本地文件链接，请在 Codex 中打开。', undefined, 400);
         const expectedKeys = action === 'refresh' ? ['watchId', 'revision'] : [];
         if (Object.keys(body).some(key => !expectedKeys.includes(key))) throw failure('刷新请求包含不支持的参数。');

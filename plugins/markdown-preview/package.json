@@ -5,7 +5,7 @@
   "description": "Enhanced Markdown preview for Codex",
   "scripts": {
     "test": "node --no-global-search-paths scripts/test-mcp.cjs && node --test scripts/test-watch.cjs scripts/test-browser-launch.cjs scripts/test-browser-preview.cjs",
-    "test:browser": "node scripts/test-browser.cjs && node scripts/test-host-styles.cjs && node scripts/test-toc-resize.cjs",
+    "test:browser": "node scripts/test-browser.cjs && node scripts/test-host-styles.cjs && node scripts/test-toc-resize.cjs && node --test scripts/test-reader-tools.cjs scripts/test-draft.cjs",
     "test:styles": "node scripts/test-host-styles.cjs",
     "test:toc": "node scripts/test-toc-resize.cjs",
     "test:live": "node scripts/test-live-preview.cjs",

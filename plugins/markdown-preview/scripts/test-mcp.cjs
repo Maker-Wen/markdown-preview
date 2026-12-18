@@ -37,6 +37,7 @@ const { readRegularFile } = require('./files.cjs');
     const request = { name: tool.name, arguments: { file: { name: path.basename(file), resourceUri: 'codex-resource://test-a' } }, _meta: { 'openai/resource': { path: file } } };
     const a = await client.callTool(request);
     assert.equal(a.structuredContent.text, first);
+    assert.match(a.structuredContent.documentKey, /^[a-f0-9]{64}$/);
     const refreshTool = (await client.listTools()).tools.find(tool => tool.name === 'markdown_preview_refresh');
     assert.deepEqual(refreshTool._meta.ui.visibility, ['app']);
     const refreshRequest = { name: refreshTool.name,
@@ -70,6 +71,16 @@ const { readRegularFile } = require('./files.cjs');
     const { render } = require('./render.cjs');
     const cheerio = require('../runtime/renderer/node_modules/cheerio');
     const realFile = await fs.realpath(file);
+    const destinations = await render(realFile, '同名\n====\n\n# 同名\n\n## 甲 {#name}\n\n## 乙 {#name}\n\n## 乙');
+    const sectionLinks = cheerio.load(destinations.toc);
+    const titles = cheerio.load(destinations.html);
+    const ids = titles('h1,h2').toArray().map(node => node.attribs.id);
+    assert.equal(new Set(ids).size, 5);
+    assert.equal(ids[1], '同名');
+    assert.equal(ids[2], 'name');
+    assert.equal(titles('[data-reader-fixed-id]').length, 0, 'Repeated authored IDs must not become fixed anchors');
+    assert.equal(titles('button.copy-heading').length, 5);
+    assert.deepEqual(sectionLinks('a').toArray().map(node => decodeURIComponent(node.attribs.href.slice(1))), ids);
     const imageRoot = path.join(path.dirname(realFile), '图片 %23 空格');
     await fs.mkdir(imageRoot);
     const imageCases = [
@@ -102,6 +113,8 @@ const { readRegularFile } = require('./files.cjs');
     assert.deepEqual(blocks('details > summary').map((_, node) => blocks(node).text()).get(),
       [summary, '补充']);
     assert.equal(blocks('summary *').length, 0);
+    assert.deepEqual(blocks('summary').map((_, el) => blocks(el).attr('data-source-line')).get(), ['2', '18']);
+    assert.equal(blocks('details pre').attr('data-source-line'), '9');
     assert.equal(blocks('details li strong').text(), '成功');
     assert.equal(blocks('details li a').attr('data-file-path'), path.join(path.dirname(realFile), 'other.md'));
     assert.equal(blocks('details pre code').text(), '</details>\n');
@@ -117,13 +130,18 @@ const { readRegularFile } = require('./files.cjs');
       ['class="log" OPEN = false ontoggle="hidden()"', true],
       ['data-open title="open > x" style="color:red" id="log" name="logs"', false],
     ]) {
-      const source = `<details ${attributes}><summary style="color:red" onclick="hidden()">${summary}</summary>\n内容\n</details>`;
+      const source = `<details ${attributes}><summary data-source-line="99" style="color:red" onclick="hidden()">${summary}</summary>\n内容\n</details>`;
       const view = cheerio.load((await render(realFile, source)).html);
       assert.equal(view('details > summary').text(), summary, attributes);
       assert.deepEqual(Object.keys(view('details').attr()), expanded ? ['open'] : []);
-      assert.deepEqual(Object.keys(view('summary').attr()), []);
+      assert.deepEqual({ ...view('summary').attr() }, { 'data-source-line': '1' });
       assert.equal(view('summary *').length, 0);
     }
+    const mapped = cheerio.load((await render(realFile, [
+      '# Example', '', '    indented', '', '~~~js {data-source-line="900"}', '1', '~~~', '',
+      fence + 'mermaid', 'graph TD', ' A-->B', fence
+    ].join('\n'))).html);
+    assert.deepEqual(mapped('pre, .mermaid').map((_, el) => mapped(el).attr('data-source-line')).get(), ['3', '5', '9']);
     const report = await fs.readFile(path.join(__dirname, '../tests/fixtures/disclosures.md'), 'utf8');
     const nested = await render(realFile, report);
     const tree = cheerio.load(nested.html);

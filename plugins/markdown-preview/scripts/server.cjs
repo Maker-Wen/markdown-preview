@@ -42,7 +42,7 @@ server.registerTool('markdown_preview_open', {
   description: 'Display the Markdown file explicitly opened by the Codex file viewer. Requires host-provided file context; no arbitrary path argument.',
   inputSchema: { file: z.object({ name: z.string().min(1), resourceUri: z.string().startsWith('codex-resource://') }) },
   outputSchema: {
-    name: z.string(), resourceUri: z.string(), text: z.string(),
+    name: z.string(), resourceUri: z.string(), documentKey: z.string(), text: z.string(),
     bytes: z.number(), html: z.string(), toc: z.string(),
     watchId: z.string(), revision: z.number().int().nonnegative()
   },
@@ -91,7 +91,16 @@ server.registerTool('markdown_preview_open_browser', {
   description: 'Open the current Markdown reading page in the default browser, following saved changes while this MCP server is running. Requires host-provided file context.',
   inputSchema: {
     file: z.object({ name: z.string().min(1), resourceUri: z.string().startsWith('codex-resource://') }),
-    preferences: z.object({ tocVisible: z.boolean() }).default({ tocVisible: true })
+    preferences: z.object({
+      tocVisible: z.boolean(),
+      position: z.object({
+        ratio: z.number().min(0).max(1),
+        line: z.int().positive().optional(),
+        signature: z.uint32().optional(),
+        offset: z.number().nonpositive().optional(),
+        fraction: z.number().min(0).max(1).optional()
+      }).optional()
+    }).default({ tocVisible: true })
   },
   outputSchema: { url: z.string() },
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },

@@ -5,7 +5,7 @@
   let nextId = 0;
   let initialized;
   let hostContext = {};
-  let onAppearance;
+  let onAppearance, onCapabilities;
   const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 
   function updateHostContext(update) {
@@ -50,7 +50,8 @@
   }
 
   function initialize() {
-    initialized ??= request('ui/initialize', {
+    if (initialized) return initialized;
+    initialized = request('ui/initialize', {
       protocolVersion,
       appInfo: { name: 'markdown-preview', version: '0.1.0' },
       appCapabilities: {},
@@ -65,13 +66,26 @@
       initialized = undefined;
       throw error;
     });
+    // A refresh or file operation may be the first successful handshake.
+    // Notify once per connection, independently of the caller awaiting it.
+    initialized.then(onCapabilities, () => {});
     return initialized;
+  }
+
+  // Plain ui/message sends immediately. Only offer this action when the
+  // host explicitly implements drafts as well as the requested modality.
+  async function addToDraft(block, title) {
+    const result = await request('ui/message', {
+      role: 'user', content: [{ ...block, _meta: { 'openai/title': title } }],
+      _meta: { 'openai/message': { target: 'active', send: false } }
+    });
+    if (result.isError) throw new Error('无法添加到对话草稿。');
   }
 
   window.markdownHost = {
     // Bind future inputs before reading the initial value. Each page connects once;
     // pagehide pauses document watches, but must keep receiving host inputs.
-    connect(onDocument, appearanceListener) {
+    connect(onDocument, appearanceListener, onDraftReady) {
       onAppearance = appearanceListener;
       function documentFromGlobals(globals) {
         // Partial notifications must not restore an older initial host output.
@@ -97,8 +111,19 @@
           || data.method !== 'ui/notifications/host-context-changed') return;
         updateHostContext(data.params);
       });
-      // Optional appearance negotiation must never delay or reject the document.
-      initialize().catch(() => {});
+      onCapabilities = capabilities => {
+        if (!isObject(capabilities?.experimental?.['openai/message'])) return;
+        const draft = {};
+        if (isObject(capabilities.message?.text)) {
+          draft.text = (text, title) => addToDraft({ type: 'text', text }, title);
+        }
+        if (isObject(capabilities.message?.image)) {
+          draft.image = (data, mimeType, title) => addToDraft({ type: 'image', data, mimeType }, title);
+        }
+        if (draft.text || draft.image) onDraftReady?.(draft);
+      };
+      // Optional negotiation must never delay or reject the document.
+      initialize();
       return {
         surface: 'embedded',
         initialAppearance: hostContext,

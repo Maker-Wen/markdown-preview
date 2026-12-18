@@ -375,14 +375,20 @@ const { render, viewerHtml } = require('./render.cjs');
         await app.notify({ theme: 'dark' });
         await frame.waitForFunction(() => Boolean(window.resumeDiagram));
         await pane.hover();
-        await page.mouse.wheel(0, 680);
-        await frame.waitForFunction(() => document.getElementById('main').scrollTop > 900);
-        const scrolled = await pane.evaluate(main => main.scrollTop);
+        // Scroll past the chart. Native anchoring can change scrollTop as the
+        // chart grows while keeping the passage the user chose in the same spot.
+        const note = frame.locator('#content p').filter({ hasText: 'Note 20:' });
+        const top = () => note.evaluate(el => el.getBoundingClientRect().top);
+        const delta = Math.round(await top()) - 160;
+        await page.mouse.wheel(0, delta);
+        await frame.waitForFunction(y => Math.abs(document.getElementById('main').scrollTop - y) < 2, 320 + delta);
+        const scrolled = await top();
+        assert.ok(Math.abs(scrolled - 160) < 2);
         await frame.evaluate(() => window.resumeDiagram());
         await frame.locator('#content .mermaid svg').waitFor();
         await settle(frame);
-        const after = await pane.evaluate(main => main.scrollTop);
-        assert.ok(Math.abs(after - scrolled) < 2, `Redraw moved the reader from ${scrolled} to ${after}`);
+        const after = await top();
+        assert.ok(Math.abs(after - scrolled) < 2, `Redraw moved the paragraph from ${scrolled} to ${after}`);
         return { scrolled, after };
       } finally { await app.close(); }
     });
