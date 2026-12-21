@@ -160,8 +160,7 @@ function createBrowserPreviews({ watches, buildHtml, openBrowser, idleMs = 5 * 6
         ensureActive(session);
         if (!action) {
           const html = await buildHtml(session.output, session.preferences);
-          // Only the initial navigation is a handoff. A reload or another
-          // tab using this URL should pick up the browser's own progress.
+          // 仅首次打开时从 Codex 接着读，刷新或另开标签页时不再传递位置。
           delete session.preferences.position;
           return html;
         }

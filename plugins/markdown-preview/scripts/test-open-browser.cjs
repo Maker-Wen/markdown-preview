@@ -229,10 +229,17 @@ const markdown = (title, marker) => '# ' + title + '\n\n' + marker + '\n\n'
           assert.equal(await page.locator('#open-browser').isVisible(), false);
           assert.equal(await page.locator('#name').innerText(), document.output.name);
           await page.evaluate(() => localStorage.setItem('markdown-preview:toc', 'visible'));
+          await page.addInitScript(() => {
+            document.oai = { annotation: { request() { throw new Error('Unexpected annotation'); } } };
+          });
           await page.reload();
           await waitForDocument(page, document.output.text, 'Source mode title');
           assert.equal(await page.locator('aside').isVisible(), false,
             'The browser bootstrap TOC preference must take precedence over saved browser preferences');
+          await page.locator('#content h1').evaluate(heading => getSelection().selectAllChildren(heading));
+          await page.evaluate(() => new Promise(requestAnimationFrame));
+          assert.equal(await page.locator('#add-to-chat').isVisible(), false,
+            'A standalone browser must not connect to chat even if it has an annotation API');
         });
       });
       return { trustedFileContext: true, tocPreferencePassed: true, renderedReadingViewFromSourceMode: true };
@@ -936,19 +943,27 @@ const markdown = (title, marker) => '# ' + title + '\n\n' + marker + '\n\n'
           assert.equal(await page.locator('#return-position').isVisible(), false);
           const newer = at(page, '浏览器的新位置');
           await visit(newer);
-          await page.waitForFunction(line =>
-            JSON.parse(localStorage.getItem('markdown-preview:positions') || '[]')[0]?.line === line,
-          text.split('\n').indexOf('浏览器的新位置。') + 1, { timeout });
+          assert.ok(Math.abs(await top(newer)) < 1);
           await page.reload();
           assert.deepEqual(await openTitles(page), []);
           assert.ok(Math.abs(await top(newer)) < 1);
-          // An explicit open beats an older browser bookmark, even at the top.
+          // 同一网址另开标签页时，既不重放首次定位，也不沿用已打开页面的位置。
+          const other = await page.context().newPage();
+          await other.goto(url);
+          assert.deepEqual(await openTitles(other), []);
+          assert.equal(await other.locator('main').evaluate(el => el.scrollTop), 0);
+          await other.close();
+          await page.goto(url);
+          assert.equal(await page.locator('main').evaluate(el => el.scrollTop), 0);
           await frame.locator('#toggle-source').click();
           await visit(frame.locator('#source span').filter({ hasText: '继续阅读' }));
           await page.goto(await open());
           assert.equal(await page.locator('#source').isVisible(), false);
           assert.deepEqual(await openTitles(page), ['目录一', '目录二']);
           assert.ok(Math.abs(await top(at(page, '继续阅读'))) < 1);
+          await page.reload();
+          assert.deepEqual(await openTitles(page), []);
+          assert.ok(Math.abs(await top(page.locator('summary').first()) - 20) < 1);
           await frame.locator('main').evaluate(el => el.scrollTo({ top: 0, behavior: 'instant' }));
           await page.goto(await open());
           assert.equal(await page.locator('main').evaluate(el => el.scrollTop), 0);
@@ -958,8 +973,8 @@ const markdown = (title, marker) => '# ' + title + '\n\n' + marker + '\n\n'
       return { viaMcp: true, expandedPath: true, reloadIndependent: true, sourceAndTop: true };
     });
 
-    await check('A new loopback session can reopen the same paragraph without copying the secret URL', async () => {
-      const document = await openDocument('http-resume', markdown('阅读进度', 'HTTP_RESUME'));
+    await check('A new loopback session starts at the top and heading links omit the secret URL', async () => {
+      const document = await openDocument('http-reopen', markdown('重新打开', 'HTTP_REOPEN'));
       const open = resourceUri => previews.open({
         path: document.file, name: document.output.name, resourceUri
       });
@@ -968,15 +983,13 @@ const markdown = (title, marker) => '# ' + title + '\n\n' + marker + '\n\n'
         const target = page.locator('#content p').filter({ hasText: 'Paragraph 38 ' });
         await page.locator('#content .mermaid svg').waitFor({ timeout });
         await target.evaluate(node => node.scrollIntoView({ behavior: 'instant' }));
-        await page.waitForFunction(() => localStorage.getItem('markdown-preview:positions'), undefined, { timeout });
+        assert.ok(await page.locator('main').evaluate(el => el.scrollTop) > 0);
         const second = await open('codex-resource://new-handle');
         assert.notEqual(first.url, second.url);
         await page.goto(second.url);
         await page.locator('#content .mermaid svg').waitFor({ timeout });
-        await page.waitForFunction(() => {
-          const target = [...document.querySelectorAll('#content p')].find(node => node.textContent.includes('Paragraph 38 '));
-          return Math.abs(target.getBoundingClientRect().top - target.closest('main').getBoundingClientRect().top) < 1;
-        }, undefined, { timeout });
+        assert.equal(await page.locator('main').evaluate(el => el.scrollTop), 0);
+        assert.equal(await page.evaluate(() => localStorage.getItem('markdown-preview:positions')), null);
         await page.evaluate(() => {
           Object.defineProperty(navigator, 'clipboard', { value: { writeText: async value => { window.copied = value; } } });
         });
@@ -987,7 +1000,7 @@ const markdown = (title, marker) => '# ' + title + '\n\n' + marker + '\n\n'
         await page.keyboard.press('Escape');
         assert.equal(await page.locator('dialog[open]').count(), 0);
       });
-      return { newSession: true, position: true, localFragment: true, diagram: true };
+      return { newSession: true, startsAtTop: true, localFragment: true, diagram: true };
     });
 
     await check('The actual HTTP page refreshes ordinary and atomic saves while preserving reading state', async () => {

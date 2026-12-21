@@ -30,8 +30,25 @@ after(async () => {
   if (directory) await fs.rm(directory, { recursive: true, force: true });
 });
 
-async function reader(t, hostCapabilities = capabilities, markdown = text, initialization = 'ready') {
+async function reader(t, hostCapabilities = capabilities, markdown = text, { initialization = 'ready', annotations = false } = {}) {
   const context = await browser.newContext({ viewport: { width: 320, height: 480 }, offline: true });
+  if (annotations) await context.addInitScript(() => {
+    window.requests = [];
+    document.oai = { annotation: {
+      request(target, options) {
+        const rect = target.getBoundingClientRect();
+        window.requests.push({
+          text: target instanceof Range ? target.toString() : null,
+          image: target instanceof HTMLImageElement ? target.alt : null,
+          viewer: target instanceof HTMLElement && !!target.closest('dialog[open]'),
+          visible: rect.width > 0 && rect.height > 0 && rect.bottom > 0 && rect.top < innerHeight,
+          active: navigator.userActivation.isActive,
+          options
+        });
+        return { accepted: true };
+      }
+    } };
+  });
   const errors = [];
   t.after(async () => {
     await context.close();
@@ -95,6 +112,134 @@ const selectText = locator => locator.evaluate(node => {
   getSelection().addRange(range);
 });
 
+test('Native comments receive the selected passage directly and never double-attach it to the draft', async t => {
+  const { frame, action, messages } = await reader(t, capabilities, text, { annotations: true });
+  await selectText(frame.locator('#content strong'));
+  await action.waitFor();
+  assert.deepEqual(await frame.evaluate(() => window.requests), []);
+  await action.click();
+  assert.deepEqual(await frame.evaluate(() => window.requests), [{
+    text: '选中内容', image: null, viewer: false, visible: true, active: true, options: { omitScreenshot: true }
+  }]);
+  assert.equal(await frame.getByRole('status').filter({ hasText: '已添加' }).count(), 0);
+  assert.deepEqual(await messages(), []);
+});
+
+test('Reading and zooming after a comment request do not request another comment', async t => {
+  const { frame, action, messages } = await reader(t, capabilities, illustrated, { annotations: true });
+  await selectText(frame.locator('article strong'));
+  await action.click();
+  assert.equal(await frame.evaluate(() => window.requests.length), 1);
+  await frame.locator('article p').first().click();
+  assert.equal(await action.isVisible(), false);
+  await frame.getByRole('button', { name: '放大查看书架' }).click();
+  const image = frame.getByRole('dialog').getByRole('img', { name: '书架' });
+  const width = () => image.evaluate(img => img.clientWidth);
+  const initial = await width();
+  await image.click();
+  assert.equal(await width(), initial);
+  await image.dblclick();
+  assert.ok(await width() > initial);
+  await image.dblclick();
+  assert.equal(await width(), initial);
+  assert.equal(await frame.evaluate(() => window.requests.length), 1);
+  assert.deepEqual(await messages(), []);
+});
+
+test('Image comments target the visible picture in the page or zoom dialog without sending image bytes', async t => {
+  const { frame, action, messages } = await reader(t, capabilities, illustrated, { annotations: true });
+  const photo = frame.getByRole('button', { name: '放大查看书架' });
+  await photo.hover();
+  await action.click();
+  await frame.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  assert.equal(await action.isVisible(), false, 'The shortcut must not cover the image being annotated');
+  await frame.locator('article h1').hover();
+  await photo.hover();
+  await action.waitFor();
+  await photo.click();
+  const viewer = frame.getByRole('dialog');
+  await viewer.getByRole('button', { name: '放大', exact: true }).click();
+  await viewer.getByRole('button', { name: '添加到对话' }).click();
+  assert.deepEqual(await frame.evaluate(() => window.requests), [false, true].map(inViewer => ({
+    text: null, image: '书架', viewer: inViewer, visible: true, active: true,
+    options: { metadata: { source: 'guide.md · 第 5 行' } }
+  })));
+  assert.ok(await viewer.isVisible());
+  assert.deepEqual(await messages(), []);
+});
+
+test('Comments work without draft support and keyboard activation keeps the exact source range', async t => {
+  const { frame, action, messages } = await reader(t, { message: capabilities.message }, illustrated, { annotations: true });
+  await frame.getByRole('button', { name: '查看源码' }).click();
+  await selectText(frame.locator('#source > :nth-child(3)'));
+  await action.waitFor();
+  assert.equal(await action.getAttribute('title'), '添加可选评论');
+  await action.press('Enter');
+  assert.equal((await frame.evaluate(() => window.requests))[0].text.trim(), '前文，**选中内容**与后文。');
+  await frame.getByRole('button', { name: '查看正文' }).click();
+  await frame.getByRole('button', { name: '放大查看书架' }).click();
+  await frame.getByRole('dialog').getByRole('button', { name: '添加到对话' }).click();
+  assert.equal(await frame.evaluate(() => window.requests.length), 2);
+  assert.deepEqual(await messages(), []);
+});
+
+test('A declined or failed comment never attaches anything until Shift explicitly requests the original', async t => {
+  const { frame, action, messages } = await reader(t, capabilities, illustrated, { annotations: true });
+  await frame.evaluate(() => { document.oai.annotation.request = () => ({ accepted: false }); });
+  await selectText(frame.locator('article strong'));
+  await action.click();
+  await frame.getByText('未能打开评论框').waitFor();
+  assert.deepEqual(await messages(), []);
+  assert.equal(await frame.evaluate(() => getSelection().toString()), '选中内容');
+  assert.match(await action.getAttribute('title'), /Shift.*原文/);
+  await action.click({ modifiers: ['Shift'] });
+  await frame.getByText('已添加到对话草稿').waitFor();
+  await frame.evaluate(() => { document.oai.annotation.request = () => { throw new Error('Unavailable'); }; });
+  await frame.getByRole('button', { name: '放大查看书架' }).click();
+  const viewer = frame.getByRole('dialog');
+  const add = viewer.getByRole('button', { name: '添加到对话' });
+  await add.click();
+  await viewer.getByText('未能打开评论框').waitFor();
+  assert.equal((await messages()).length, 1);
+  assert.match(await add.getAttribute('title'), /Shift.*原图/);
+  await add.click({ modifiers: ['Shift'] });
+  await viewer.getByText('已添加到对话草稿').waitFor();
+  const drafts = await messages();
+  assert.deepEqual(drafts.map(({ params }) => params.content[0]), [
+    { type: 'text', text: '选中内容', _meta: { 'openai/title': 'guide.md · 第 3 行' } },
+    { type: 'image', data: png.toString('base64'), mimeType: 'image/png', _meta: { 'openai/title': 'guide.md · 第 5 行' } }
+  ]);
+  for (const { params } of drafts) assert.equal(params._meta['openai/message'].send, false);
+});
+
+test('Late draft support does not reopen the toolbar over a requested comment', async t => {
+  const { frame, page, action, messages } = await reader(t, capabilities, text, { initialization: 'delayed', annotations: true });
+  await selectText(frame.locator('article strong'));
+  await action.click();
+  await page.evaluate(() => window.finishHandshake());
+  await frame.locator('#add-to-chat[title*="Shift"]').waitFor({ state: 'attached' });
+  assert.equal(await action.isVisible(), false);
+  assert.equal(await frame.evaluate(() => window.requests.length), 1);
+  assert.deepEqual(await messages(), []);
+});
+
+test('A late handshake adds the original-image shortcut to an open viewer without repeating comments', async t => {
+  const { frame, page, messages } = await reader(t, capabilities, illustrated, { initialization: 'delayed', annotations: true });
+  await frame.getByRole('button', { name: '放大查看书架' }).click();
+  const add = frame.getByRole('dialog').getByRole('button', { name: '添加到对话' });
+  assert.equal(await add.getAttribute('title'), '添加可选评论');
+  await add.click();
+  await page.evaluate(() => window.finishHandshake());
+  await frame.locator('dialog [title*="Shift"]').waitFor();
+  await add.click();
+  assert.equal(await frame.evaluate(() => window.requests.length), 2);
+  assert.deepEqual(await messages(), []);
+  await add.click({ modifiers: ['Shift'] });
+  await frame.getByText('已添加到对话草稿').waitFor();
+  assert.equal((await messages()).length, 1);
+  assert.equal(await frame.evaluate(() => window.requests.length), 2);
+});
+
 test('Only an explicit click attaches the selected words to the active draft without sending', async t => {
   const { frame, action, messages } = await reader(t);
   await selectText(frame.locator('#content strong'));
@@ -109,7 +254,7 @@ test('Only an explicit click attaches the selected words to the active draft wit
 });
 
 test('A successful refresh handshake after a failed connection enables text and image drafts once', async t => {
-  const { frame, page, action, messages } = await reader(t, { ...capabilities, serverTools: {} }, illustrated, 'retry');
+  const { frame, page, action, messages } = await reader(t, { ...capabilities, serverTools: {} }, illustrated, { initialization: 'retry' });
   await page.waitForFunction(() => window.refreshed);
   await selectText(frame.locator('article strong'));
   await action.click();
@@ -124,7 +269,7 @@ test('A successful refresh handshake after a failed connection enables text and 
 });
 
 test('Late draft support picks up the existing selection without submitting it', async t => {
-  const { frame, page, action, messages } = await reader(t, capabilities, text, 'delayed');
+  const { frame, page, action, messages } = await reader(t, capabilities, text, { initialization: 'delayed' });
   await selectText(frame.locator('article strong'));
   await frame.evaluate(() => new Promise(requestAnimationFrame));
   assert.equal(await action.isVisible(), false);
@@ -156,7 +301,7 @@ const restorePage = frame => frame.evaluate(() => {
 });
 
 test('An open picture gains the draft action after connection and keeps it across page restoration', async t => {
-  const { frame, page, messages } = await reader(t, capabilities, illustrated, 'delayed');
+  const { frame, page, messages } = await reader(t, capabilities, illustrated, { initialization: 'delayed' });
   await frame.getByRole('button', { name: '放大查看书架' }).click();
   const viewer = frame.getByRole('dialog');
   const add = viewer.getByRole('button', { name: '添加到对话' });

@@ -342,9 +342,13 @@ test('The original table header tracks vertical reading, horizontal panning and 
   const before = await top(row);
   await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide')));
   const wide = await open(text, 'a', '', { width: 1040, height: 620 });
+  assert.equal(await wide.locator('main').evaluate(el => el.scrollTop), 0);
+  assert.equal(await wide.locator('thead.pinned').count(), 0);
+  await scrollTo(wide.locator('tbody tr').nth(16));
   await wide.locator('thead.pinned').waitFor();
-  assert.ok(Math.abs(await top(wide.locator('tbody tr').nth(16)) - before) < 1);
+  assert.ok(Math.abs(await top(wide.locator('thead'))) < 1);
   await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow')));
+  assert.ok(Math.abs(await top(row) - before) < 1);
   await scrollTo(page.locator('#content h2'));
   await settle(page);
   assert.ok(await top(head) < 0);
@@ -447,36 +451,32 @@ test('Soft wrap preserves logical code line numbers when following source in eit
   assert.ok(Math.abs(await lineY(20) - 20) < 6);
 });
 
-test('Reading history survives a new resource handle, insertions and reflow. Same names, direct links and the top stay independent', async t => {
-  const text = '# 阅读记录\n\n' + paragraphs(32) + '书签所在的段落。\n\n' + paragraphs(12) + '## 指定章节\n\n' + paragraphs(24);
+test('Reopening starts at the top even with legacy progress, while a heading link opens its target', async t => {
+  const text = '# 阅读记录\n\n' + paragraphs(32) + '## 指定章节\n\n' + paragraphs(24);
   const { page, open } = await preview(t, text);
-  const target = p => p.locator('#content').getByText('书签所在的段落。', { exact: true });
-  await scrollTo(target(page));
-  await page.waitForFunction(() => localStorage.getItem('markdown-preview:positions'));
-  const stored = await page.evaluate(() => localStorage.getItem('markdown-preview:positions'));
-  assert.doesNotMatch(stored, /书签|阅读记录|guide\.md|codex-resource|opaque-|watchId/);
+  await scrollTo(page.locator('#content h2'));
+  assert.ok(await page.locator('main').evaluate(el => el.scrollTop) > 0);
+  await page.evaluate(() => {
+    const key = window.openai.toolOutput.documentKey;
+    localStorage.setItem('markdown-preview:positions', JSON.stringify([{ key, ratio: 0.5 }]));
+  });
   await page.close();
-  const other = await open(text, 'other');
-  assert.equal(await other.locator('main').evaluate(el => el.scrollTop), 0);
   const changed = '新增内容\n\n'.repeat(10) + text;
   const again = await open(changed, 'a', '', { width: 1040, height: 620 });
-  assert.ok(Math.abs(await top(target(again))) < 1);
+  assert.equal(await again.locator('main').evaluate(el => el.scrollTop), 0);
   const specified = await open(changed, 'a', '#' + encodeURIComponent('指定章节'));
   assert.ok(Math.abs(await top(specified.locator('#content h2')) - 20) < 1);
-  await specified.locator('main').evaluate(el => el.scrollTo({ top: 0, behavior: 'instant' }));
-  await specified.close();
-  const reset = await open(changed);
-  assert.equal(await reset.locator('main').evaluate(el => el.scrollTop), 0);
+  assert.equal(await specified.locator('#return-position').isVisible(), false);
 });
 
-test('A first scroll during restore wins over late Mermaid layout, including inside collapsed details', async t => {
+test('Reopening resets disclosures and a first scroll wins over late Mermaid layout', async t => {
   const text = '# 日志\n\n~~~mermaid\nflowchart TD\n A --> B --> C --> D\n~~~\n\n' + paragraphs(20)
     + '<details>\n<summary>检查记录</summary>\n\n## 打开的段落\n\n' + paragraphs(24) + '</details>\n\n' + paragraphs(10);
   const { page, open } = await preview(t, text);
   await page.locator('.mermaid svg').waitFor();
   await page.locator('summary').click();
   await scrollTo(page.locator('#content h2'));
-  await page.waitForFunction(() => localStorage.getItem('markdown-preview:positions'));
+  await page.close();
   await page.context().addInitScript(() => {
     const ready = new Promise(resolve => { window.release = resolve; });
     Object.defineProperty(document.fonts, 'ready', { get: () => ready });
@@ -486,22 +486,32 @@ test('A first scroll during restore wins over late Mermaid layout, including ins
   await still.evaluate(() => window.release());
   await still.locator('.mermaid svg').waitFor();
   await settle(still);
-  assert.ok(Math.abs(await top(still.locator('summary')) - 20) < 1);
-  const moved = await open(text);
+  assert.equal(await still.locator('main').evaluate(el => el.scrollTop), 0);
+  const fragment = '#' + encodeURIComponent('打开的段落');
+  const moved = await open(text, 'a', fragment);
+  assert.equal(await moved.locator('details').evaluate(el => el.open), true);
   await moved.mouse.move(185, 260);
   await moved.mouse.wheel(0, -640);
   await moved.waitForFunction(() => document.querySelector('summary').getBoundingClientRect().top > innerHeight);
   await settle(moved);
   // Native anchoring can increase scrollTop when the chart gets taller.
   // What should stay still is the passage the reader scrolled to.
-  const paragraph = moved.locator('#content > p').nth(11);
+  const paragraphsInView = moved.locator('#content > p');
+  const index = await paragraphsInView.evaluateAll(nodes => {
+    const pane = nodes[0].closest('main').getBoundingClientRect();
+    return nodes.findIndex(node => {
+      const rect = node.getBoundingClientRect();
+      return rect.top >= pane.top && rect.bottom <= pane.bottom;
+    });
+  });
+  assert.ok(index >= 0);
+  const paragraph = paragraphsInView.nth(index);
   const before = await top(paragraph);
-  assert.ok(before >= 0 && before < viewport.height - 90);
   await moved.evaluate(() => window.release());
   await moved.locator('.mermaid svg').waitFor();
   await settle(moved);
   assert.ok(Math.abs(await top(paragraph) - before) < 1);
-  const immediate = await open(text);
+  const immediate = await open(text, 'a', fragment);
   await immediate.evaluate(() => {
     document.querySelector('main').scrollTo({ top: 0, behavior: 'instant' });
     window.release();
@@ -535,21 +545,20 @@ test('On touch screens the heading link stays discoverable, while long and short
   }
 });
 
-test('Leaving in source returns to the matching code line. Disabled storage still permits reading and navigating', async t => {
+test('Closing in source leaves no reading history. Disabled storage still permits reading and navigating', async t => {
   const code = Array.from({ length: 70 }, (_, i) => 'write(' + i + ');').join('\n');
   const text = '# 前言\n\n' + paragraphs(22) + '## 代码\n\n~~~js\n' + code + '\n~~~\n\n' + paragraphs(12);
   const { page, open } = await preview(t, text);
   await page.locator('#toggle-source').click();
   await scrollTo(page.locator('#source span').filter({ hasText: 'write(39);' }));
-  await page.waitForFunction(() => localStorage.getItem('markdown-preview:positions'));
+  assert.ok(await page.locator('main').evaluate(el => el.scrollTop) > 0);
+  await page.goto('about:blank');
+  await page.close();
   const again = await open(text);
-  const pre = again.locator('article pre');
-  const line = await pre.evaluate(node => {
-    const style = getComputedStyle(node);
-    return parseFloat(style.paddingTop) + 39 * parseFloat(style.lineHeight);
-  });
-  assert.ok(Math.abs(await top(pre) + line - 20) < 1);
-  await page.context().addInitScript(() => Object.defineProperty(window, 'localStorage', {
+  assert.equal(await again.locator('#source').isVisible(), false);
+  assert.equal(await again.locator('main').evaluate(el => el.scrollTop), 0);
+  assert.equal(await again.evaluate(() => localStorage.getItem('markdown-preview:positions')), null);
+  await again.context().addInitScript(() => Object.defineProperty(window, 'localStorage', {
     get() { throw new DOMException('blocked', 'SecurityError'); }
   }));
   const blocked = await open(text);
