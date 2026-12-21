@@ -1,22 +1,12 @@
 'use strict';
 
-window.createReadingHistory = function createReadingHistory({ main, content, source, navigation }) {
-  const storageKey = 'markdown-preview:positions';
-  let key, lastTop, timer, handoff;
-
+window.createReadingLocation = function createReadingLocation({ main, content, source, navigation }) {
   // A small lookup hint for moved source lines. Do not store the text,
   // heading, file path, or either of the session's temporary identifiers.
   function fingerprint(value) {
     let hash = 2166136261;
     for (let i = 0; i < value.length; i++) hash = Math.imul(hash ^ value.charCodeAt(i), 16777619);
     return hash >>> 0;
-  }
-
-  function entries() {
-    const raw = localStorage.getItem(storageKey);
-    let list;
-    try { list = JSON.parse(raw); } catch { return []; }
-    return Array.isArray(list) ? list.filter(item => item && typeof item.key === 'string') : [];
   }
 
   function capture({ followCodeLine = false } = {}) {
@@ -41,25 +31,6 @@ window.createReadingHistory = function createReadingHistory({ main, content, sou
     return position;
   }
 
-  function flush() {
-    clearTimeout(timer);
-    if (!key || lastTop === main.scrollTop) return;
-    lastTop = main.scrollTop;
-    try {
-      const list = entries().filter(item => item.key !== key);
-      if (lastTop > 1) list.unshift({ key, ...capture() });
-      localStorage.setItem(storageKey, JSON.stringify(list.slice(0, 50)));
-    } catch {
-      // The host can disable storage or run out of space.
-      key = null;
-    }
-  }
-
-  function close() {
-    flush();
-    key = null;
-  }
-
   function locate(saved) {
     if (Number.isInteger(saved.codeSignature)) {
       let closest;
@@ -70,7 +41,7 @@ window.createReadingHistory = function createReadingHistory({ main, content, sou
       }
       if (closest) return closest;
     }
-    // Existing bookmarks and edits within the block still use the source line.
+    // 代码块被编辑过时，退回到源码行定位。
     const lines = source.children;
     const matches = line => line && fingerprint(line.textContent.trim()) === saved.signature;
     if (matches(lines[saved.line - 1])) return saved.line;
@@ -84,31 +55,12 @@ window.createReadingHistory = function createReadingHistory({ main, content, sou
     return best;
   }
 
-  function open(output, initialPosition) {
-    lastTop = 0;
-    key = /^[a-f0-9]{64}$/.test(output.documentKey) ? output.documentKey : 'uri-' + fingerprint(output.resourceUri);
-    handoff = Boolean(initialPosition);
-    if (handoff) {
-      lastTop = -1;
-      return resolve(initialPosition, true);
-    }
-    let saved;
-    try {
-      saved = entries().find(item => item.key === key);
-    } catch {
-      key = null;
-    }
-    if (!saved || !Number.isFinite(saved.ratio) || saved.ratio <= 0 || saved.ratio > 1) return;
-    lastTop = -1;
-    return resolve(saved);
-  }
-
   function resolve(saved, reveal = false) {
     if (Number.isInteger(saved.line) && Number.isFinite(saved.offset) && Number.isFinite(saved.fraction)) {
       const line = locate(saved);
       const block = line && (source.hidden ? navigation.blockForLine(line, reveal) : { node: source.children[line - 1] });
       if (block) {
-        // A closed disclosure should retain its authored default on reopen.
+        // 已定位到折叠标题或代码块中的具体行时，不再叠加段内偏移。
         if (source.hidden && Number(block.node.dataset.sourceLine) !== line) return block;
         // A pinned heading near the end of a tall window may otherwise
         // land below the viewport when reopened in a shorter one.
@@ -120,24 +72,5 @@ window.createReadingHistory = function createReadingHistory({ main, content, sou
     return { ratio: saved.ratio };
   }
 
-  main.addEventListener('scroll', () => {
-    if (!key) return;
-    clearTimeout(timer);
-    if (main.scrollTop <= 1) flush();
-    else timer = setTimeout(flush, 280);
-  });
-  document.addEventListener('visibilitychange', () => {
-    if (document.hidden) flush();
-  });
-
-  // An inactive tab that only restored a bookmark must not write it over
-  // a newer position from a different tab when it eventually closes.
-  function restored() {
-    if (handoff) {
-      handoff = false;
-      flush();
-    } else lastTop = main.scrollTop;
-  }
-
-  return { open, close, flush, capture, resolve, restored };
+  return { capture, resolve };
 };

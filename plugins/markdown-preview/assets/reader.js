@@ -18,7 +18,7 @@ window.initializeReader = function initializeReader({ nodes, host, mermaid }) {
     main: $('main'), content: $('content'), source: $('source'), toc: $('toc'), pane: $('toc-pane'),
     reading, code, disclosures
   });
-  const progress = createReadingHistory({ main: $('main'), content: $('content'), source: $('source'), navigation });
+  const locations = createReadingLocation({ main: $('main'), content: $('content'), source: $('source'), navigation });
   const resetHeadingCopy = createHeadingCopy($('content'), $('heading-feedback'), $('heading-link'));
   let draftActions;
   const images = createImageViewer($('content'), $('image-viewer'), () => draftActions?.sync());
@@ -133,8 +133,8 @@ window.initializeReader = function initializeReader({ nodes, host, mermaid }) {
     scheduleWatch(watching);
   }
 
-  function suspend() {
-    progress.flush();
+  function suspend(event) {
+    if (!event.persisted && documentOutput) host.saveReloadPosition?.(documentOutput.documentKey, locations.capture());
     // Pausing keeps the same document and any in-flight draft requests.
     draftActions?.dismiss();
     tocLayout.cancel();
@@ -222,7 +222,6 @@ window.initializeReader = function initializeReader({ nodes, host, mermaid }) {
   }
 
   function showReadError(message) {
-    progress.close();
     generation++;
     stopWatching();
     documentOutput = null;
@@ -291,10 +290,7 @@ window.initializeReader = function initializeReader({ nodes, host, mermaid }) {
 
     const sameFile = documentOutput?.resourceUri === output.resourceUri
       && documentOutput.documentKey === output.documentKey;
-    if (!sameFile) {
-      progress.close();
-      tocLayout.reset();
-    }
+    if (!sameFile) tocLayout.reset();
     const scroll = sameFile ? $('main').scrollTop : 0;
     documentOutput = output;
     watchDocument(output);
@@ -313,14 +309,13 @@ window.initializeReader = function initializeReader({ nodes, host, mermaid }) {
     diagrams = Array.from($('content').querySelectorAll('.mermaid'), node => ({ node, source: null }));
     $('toc').innerHTML = output.toc || '<p>此文档没有标题。</p>';
     refreshControls(sameFile);
-    const id = !sameFile && fragment();
-    const position = sameFile ? reading.resolve(previous, matches) : progress.open(output, id ? undefined : initialPosition);
     setWatchStatus(watching?.message, watching?.detail);
-    if (!sameFile) {
-      reading.reset();
-      if (id) return revealHeading(id);
-    }
-    return drawAndRestore(scroll, position, !sameFile && Boolean(position));
+    if (sameFile) return drawAndRestore(scroll, reading.resolve(previous, matches));
+    reading.reset();
+    const id = fragment();
+    if (id) return revealHeading(id);
+    if (!initialPosition) return drawAndRestore(0);
+    return drawAndRestore(0, locations.resolve(initialPosition, initialPosition.reveal), true);
   }
 
   async function waitForLayout() {
@@ -328,16 +323,13 @@ window.initializeReader = function initializeReader({ nodes, host, mermaid }) {
     await Promise.allSettled([document.fonts.ready, ...pending.map(img => img.decode())]);
   }
 
-  async function drawAndRestore(scroll, position, reopening = false) {
+  async function drawAndRestore(scroll, position, waitForImages = false) {
     const id = ++generation;
     activeDraws.clear();
     const realign = reading.restore(scroll, position);
-    if (reopening) progress.restored();
     await renderDiagrams(id);
-    if (reopening) await waitForLayout();
-    if (id !== generation) return;
-    const aligned = realign();
-    if (reopening && aligned) progress.restored();
+    if (waitForImages) await waitForLayout();
+    if (id === generation) realign();
   }
 
   document.addEventListener('copy', event => {
@@ -378,7 +370,7 @@ window.initializeReader = function initializeReader({ nodes, host, mermaid }) {
       setError('');
       await host.openBrowser({
         name: documentOutput.name, resourceUri: request.resourceUri
-      }, { tocVisible: tocLayout.sidebarVisible(), position: progress.capture({ followCodeLine: true }) });
+      }, { tocVisible: tocLayout.sidebarVisible(), position: locations.capture({ followCodeLine: true }) });
     } catch (error) {
       if (documentOutput?.resourceUri === request.resourceUri) setError('无法打开浏览器：' + error.message);
     } finally {
@@ -422,7 +414,7 @@ window.initializeReader = function initializeReader({ nodes, host, mermaid }) {
     tocLayout.dismiss();
     reading.reset();
     if ($('source').hidden === inSource) setSourceMode(inSource, false);
-    const target = progress.resolve(position, true);
+    const target = locations.resolve(position, true);
     const realign = reading.restore(0, target);
     navigation.arrive();
     if (link?.checkVisibility()) link.focus({ preventScroll: true });
@@ -435,7 +427,7 @@ window.initializeReader = function initializeReader({ nodes, host, mermaid }) {
     const heading = $('content').querySelector('[id="' + CSS.escape(id) + '"]');
     if (!heading) throw new Error('没有找到链接指向的标题。');
     const scroll = $('main').scrollTop;
-    const origin = link && { position: progress.capture(), inSource: !$('source').hidden, link };
+    const origin = link && { position: locations.capture(), inSource: !$('source').hidden, link };
     if ($('content').hidden) setSourceMode(false, false);
     disclosures.reveal(heading);
     if (tocLayout.dismiss()) {
@@ -473,6 +465,7 @@ window.initializeReader = function initializeReader({ nodes, host, mermaid }) {
   window.addEventListener('pageshow', resume);
   const { initialDocument, initialPosition, tocVisible, initialAppearance, surface } =
     host.connect(acceptDocument, appearance.update, draft => {
+      if (draftActions) return draftActions.updateHints();
       draftActions = createDraftActions({ content: $('content'), source: $('source'), button: $('add-to-chat'),
         feedback: $('draft-feedback'), viewer: images, name: () => documentOutput.name, draft });
       if (!suspended) draftActions.sync();
@@ -708,10 +701,8 @@ function createReadingPosition(main, content) {
     return () => {
       if (pending !== request) return;
       // The pane can move before its scroll event is delivered.
-      const current = main.scrollTop === request.top;
-      if (current) align();
+      if (main.scrollTop === request.top) align();
       cancelRestore();
-      return current;
     };
   }
 

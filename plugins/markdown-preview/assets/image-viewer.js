@@ -160,5 +160,5 @@ window.createImageViewer = function createImageViewer(content, dialog, onOpen) {
     if (dialog.open) layout();
   });
 
-  return { refresh, enable, dialog, get current() { return dialog.open ? current : null; } };
+  return { refresh, enable, dialog, image, get current() { return dialog.open ? current : null; } };
 };

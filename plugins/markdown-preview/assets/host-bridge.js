@@ -111,9 +111,15 @@
           || data.method !== 'ui/notifications/host-context-changed') return;
         updateHostContext(data.params);
       });
+      // 原生批注可独立使用。草稿能力稍后就绪时，复用同一组操作和事件监听。
+      const draft = {};
+      const annotation = document.oai?.annotation;
+      if (typeof annotation?.request === 'function') {
+        draft.comment = (target, options) => annotation.request(target, options)?.accepted === true;
+        onDraftReady?.(draft);
+      }
       onCapabilities = capabilities => {
         if (!isObject(capabilities?.experimental?.['openai/message'])) return;
-        const draft = {};
         if (isObject(capabilities.message?.text)) {
           draft.text = (text, title) => addToDraft({ type: 'text', text }, title);
         }
