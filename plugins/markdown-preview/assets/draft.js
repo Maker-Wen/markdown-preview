@@ -4,6 +4,8 @@ window.createDraftActions = function createDraftActions({ content, source, butto
   const { dialog } = viewer;
   const imageButton = dialog.querySelector('[data-action=add]');
   const main = content.closest('main');
+  const canSelect = Boolean(draft.text || draft.comment);
+  const canUseImage = Boolean(draft.image || draft.comment);
   // The hover shortcut and the dialog address the same source image.
   const pending = new Map();
   let timer, hoverImage, dragging;
@@ -30,6 +32,13 @@ window.createDraftActions = function createDraftActions({ content, source, butto
     return name() + (first ? ' · 第 ' + first + (last > first ? '–' + last : '') + ' 行' : '');
   }
 
+  function updateHints() {
+    if (!draft.comment) return;
+    const hint = (direct, label) => '添加可选评论' + (direct ? '，按住 Shift 直接添加' + label : '');
+    imageButton.title = hint(draft.image, '原图');
+    button.title = hoverImage ? imageButton.title : hint(draft.text, '原文');
+  }
+
   function selection() {
     const selected = window.getSelection();
     if (!selected?.rangeCount || selected.isCollapsed) return;
@@ -50,6 +59,7 @@ window.createDraftActions = function createDraftActions({ content, source, butto
     const rect = target.range.getBoundingClientRect();
     const pane = main.getBoundingClientRect();
     if (!rect.height || rect.bottom <= pane.top || rect.top >= pane.bottom) return;
+    updateHints();
     button.hidden = false;
     const left = rect.left + (rect.width - button.offsetWidth) / 2;
     const above = rect.top - button.offsetHeight - 7;
@@ -66,6 +76,8 @@ window.createDraftActions = function createDraftActions({ content, source, butto
   function hover(event) {
     const image = event.target;
     if (image === button || event.pointerType !== 'mouse') return;
+    // 快捷按钮隐藏后，指针会再次落到下方图片，避免按钮立即盖回批注目标。
+    if (event.relatedTarget === button && button.hidden) return;
     if (hoverImage) dismiss();
     if (pending.has(image) || event.buttons || !button.hidden ||
         !content.contains(image) || !image.matches('img[data-reader-zoom]')) return;
@@ -79,6 +91,7 @@ window.createDraftActions = function createDraftActions({ content, source, butto
       return;
     }
     hoverImage = image;
+    updateHints();
     button.style.left = left + 'px';
     button.style.top = top + 'px';
   }
@@ -100,9 +113,10 @@ window.createDraftActions = function createDraftActions({ content, source, butto
     dismiss();
     dragging = false;
     clearFeedback();
-    imageButton.hidden = !draft.image || !viewer.current?.matches('img');
+    imageButton.hidden = !canUseImage || !viewer.current?.matches('img');
+    updateHints();
     imageButton.disabled = pending.has(viewer.current);
-    if (draft.text) show();
+    if (canSelect) show();
   }
 
   function reset() {
@@ -114,15 +128,31 @@ window.createDraftActions = function createDraftActions({ content, source, butto
     clearFeedback();
   }
 
-  async function submit(image) {
+  function requestComment(image, target) {
+    // 在本次点击中同步请求。确认或取消都由宿主处理，不能再追加一次草稿。
+    try {
+      if (image) {
+        const visible = dialog.open ? viewer.image : image;
+        if (draft.comment(visible, { metadata: { source: title(lineOf(image)) } })) return;
+      } else if (draft.comment(target.range, { omitScreenshot: true })) return;
+    } catch {
+      // 和宿主拒绝请求一样，保留选区供重试。
+    }
+    notify('未能打开评论框');
+    if (target) show();
+  }
+
+  async function submit(image, direct) {
     const key = image || button;
     if (pending.has(key)) return;
     const target = !image && selection();
     if (!image && !target) return;
+    clearFeedback();
+    const canAttach = image ? draft.image : draft.text;
+    if (draft.comment && !(direct && canAttach)) return requestComment(image, target);
     const request = { fromViewer: dialog.open };
     pending.set(key, request);
     if (request.fromViewer) imageButton.disabled = true;
-    clearFeedback();
     let added = false;
     try {
       if (image) {
@@ -148,7 +178,7 @@ window.createDraftActions = function createDraftActions({ content, source, butto
     if (!added && target && selection()?.range === target.range) show();
   }
 
-  if (draft.text) {
+  if (canSelect) {
     document.addEventListener('selectionchange', show);
     document.addEventListener('pointerdown', event => {
       if (event.target === button) return;
@@ -170,21 +200,21 @@ window.createDraftActions = function createDraftActions({ content, source, butto
       button.focus({ preventScroll: true });
     }
   });
-  if (draft.image) {
+  if (canUseImage) {
     document.addEventListener('pointerover', hover);
     document.addEventListener('pointerleave', () => { if (hoverImage) dismiss(); });
   }
   document.addEventListener('scroll', dismiss, true);
   window.addEventListener('resize', dismiss);
   button.addEventListener('mousedown', event => event.preventDefault());
-  button.addEventListener('click', () => {
+  button.addEventListener('click', event => {
     const image = hoverImage;
     dismiss();
-    submit(image);
+    submit(image, event.shiftKey);
   });
-  imageButton.addEventListener('click', () => {
-    if (!imageButton.hidden && viewer.current) submit(viewer.current);
+  imageButton.addEventListener('click', event => {
+    if (!imageButton.hidden && viewer.current) submit(viewer.current, event.shiftKey);
   });
   dialog.addEventListener('close', () => { if (!dialog.open) clearFeedback(); });
-  return { sync, reset, dismiss };
+  return { sync, reset, dismiss, updateHints };
 };

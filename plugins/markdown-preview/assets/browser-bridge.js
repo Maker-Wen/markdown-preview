@@ -1,5 +1,23 @@
 (() => {
   'use strict';
+  const reloadKey = 'markdown-preview:reload';
+
+  // 只接续同一标签页的刷新。普通导航也要丢弃上一页留下的位置。
+  function takeReloadPosition(documentKey) {
+    try {
+      const raw = sessionStorage.getItem(reloadKey);
+      if (!raw) return;
+      sessionStorage.removeItem(reloadKey);
+      if (!documentKey || performance.getEntriesByType('navigation')[0]?.type !== 'reload') return;
+      const saved = JSON.parse(raw);
+      if (saved?.documentKey !== documentKey) return;
+      const ratio = saved.position?.ratio;
+      if (Number.isFinite(ratio) && ratio > 0 && ratio <= 1) return saved.position;
+    } catch {
+      // 禁用存储或记录损坏时，仍可正常打开预览。
+    }
+  }
+
   async function request(action, body) {
     let response;
     try {
@@ -24,12 +42,22 @@
   window.markdownHost = {
     connect() {
       // Browser pages receive one initial snapshot; saves arrive through refresh.
+      const { document: initialDocument, position, tocVisible } = window.markdownBrowser ?? {};
+      const reload = takeReloadPosition(initialDocument?.documentKey);
       return {
         surface: 'browser',
-        initialDocument: window.markdownBrowser?.document,
-        initialPosition: window.markdownBrowser?.position,
-        tocVisible: window.markdownBrowser?.tocVisible ?? true
+        initialDocument,
+        initialPosition: position ? { ...position, reveal: true } : reload,
+        tocVisible: tocVisible ?? true
       };
+    },
+    saveReloadPosition(documentKey, position) {
+      if (!documentKey || !position.ratio) return;
+      try {
+        sessionStorage.setItem(reloadKey, JSON.stringify({ documentKey, position }));
+      } catch {
+        // 浏览器可能禁止写入标签页存储。
+      }
     },
     async refreshDocument(watchId, revision) {
       const output = await request('refresh', { watchId, revision });

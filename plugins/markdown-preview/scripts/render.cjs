@@ -278,7 +278,7 @@ async function viewerHtml({ hostBridge: suppliedBridge } = {}) {
   const css = (await Promise.all(styles.map(file => fs.readFile(path.join(build, file), 'utf8')))).join('\n') + katex;
   const mermaid = await fs.readFile(path.join(build, 'dependencies/mermaid/mermaid.min.js'), 'utf8');
   const hostBridge = suppliedBridge ?? await fs.readFile(path.join(__dirname, '../assets/host-bridge.js'), 'utf8');
-  const parts = ['navigation', 'reading-history', 'code-copy', 'heading-copy', 'image-viewer', 'table-headers', 'draft', 'reader'];
+  const parts = ['navigation', 'reading-location', 'code-copy', 'heading-copy', 'image-viewer', 'table-headers', 'draft', 'reader'];
   const reader = (await Promise.all(parts.map(name =>
     fs.readFile(path.join(__dirname, '../assets/' + name + '.js'), 'utf8')))).join('\n');
   const appearance = await fs.readFile(path.join(__dirname, '../assets/appearance.js'), 'utf8');

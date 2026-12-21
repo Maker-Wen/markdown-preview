@@ -1,35 +1,42 @@
 # Markdown Preview 插件市场
 
-Codex Markdown 查看器，支持保存后自动更新、浏览器预览、目录、代码高亮、KaTeX、Mermaid、本地图片和源码查看。
+在 Codex 中预览 Markdown，保存后自动刷新。可转到浏览器阅读，或把文字和本地图片加入对话草稿。
 
-由 [yomori](https://github.com/Maker-Wen) 维护。查看 [功能截图与使用说明](https://github.com/Maker-Wen/markdown-preview#readme)。
+支持目录导航、表格、代码高亮、KaTeX 公式、Mermaid 图表和源码对照。[查看截图与完整说明](https://github.com/Maker-Wen/markdown-preview#readme)
 
 ## 安装
 
-需要 Node.js 22.12.0+、Git 和支持 `plugin` 命令的 Codex CLI，`node` 须在 PATH 中。运行依赖随包提供。
+需要 Node.js 22.12.0 或更高版本、Git 和支持 `plugin` 命令的 Codex CLI。请确保 `node` 在 `PATH` 中。市场包已包含运行依赖，无需 npm。
 
 ```sh
 codex plugin marketplace add Maker-Wen/markdown-preview --ref codex/marketplace
 codex plugin add markdown-preview@markdown-preview-marketplace
 ```
 
-打开新聊天，在 Markdown 文件的查看器菜单选择 **Open in ChatGPT → Markdown Preview** 。
+## 使用
 
-保存已打开的文件后，正文、源码和目录自动更新，并保留阅读位置和目录设置。点击“在浏览器打开”可在默认浏览器中阅读；使用时保持当前 Codex 聊天开启。主题跟随系统，预览保持只读。
+1. 在 Codex 中新建对话，打开一个 `.md` 或 `.markdown` 文件。
+2. 从文件的查看器菜单选择 **Open in ChatGPT → Markdown Preview** 开启预览。
+
+Codex 会记住你的选择。在同一菜单中选择 **Built-in** 可切回内置查看器。
+
+- 在 Codex 内嵌预览中，选中正文、源码或打开本地图片，点击「添加到对话」。支持原生批注时可附上评论，按住 Shift 点击可直接将原文或原图加入草稿，不会自动发送。
+- 点击「在浏览器打开」，默认浏览器会尽量定位到当前段落。请保持 Codex 对话开启。
+- 内嵌预览优先使用 Codex 的主题和字体，缺少主题时跟随系统。浏览器预览始终跟随系统外观。
 
 ## 更新
 
-手动检查市场并安装更新：
+依次运行以下命令，更新插件市场并安装最新版。
 
 ```sh
 codex plugin marketplace upgrade markdown-preview-marketplace
 codex plugin add markdown-preview@markdown-preview-marketplace
 ```
 
-更新后重新打开预览或新聊天。
+更新后请重新打开预览或新建 Codex 对话。
 
 ## 分发信息
 
-版本：`0.1.0+marketplace.48789f1768640fa6` · [源码与文档](https://github.com/Maker-Wen/markdown-preview/tree/96eb1eddf589cb560d178f44ebeca252842d3512)
+版本：`0.1.0+marketplace.7ea435077baca8a4` · [源码与文档](https://github.com/Maker-Wen/markdown-preview/tree/67eedf01f65e24aabff8c2e3e1ac911ceada2e7f)
 
-包含预览运行依赖及上游许可证材料。
+由 [yomori](https://github.com/Maker-Wen) 维护。市场包包含运行依赖和上游许可证材料。
