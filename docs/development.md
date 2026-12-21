@@ -45,17 +45,17 @@ NPM_CONFIG_ENGINE_STRICT=true npm run setup --prefix plugins/markdown-preview
 | `assets/viewer.html` | 阅读页结构与 reader 初始化 |
 | `assets/reader.js` | 当前文档接收、展示、监听重连、页面暂停与恢复，以及目录、主题和源码交互 |
 | `assets/navigation.js` | 当前章节跟踪、跳转提示、阅读与源码位置对应 |
-| `assets/reading-history.js` | 用行摘要、代码块摘要与段内偏移恢复阅读进度，供本地重开、页内返回和换窗续读使用 |
+| `assets/reading-location.js` | 用行摘要、代码块摘要与段内偏移定位原文，供页内返回、换窗阅读和浏览器刷新使用 |
 | `assets/heading-copy.js` | 页内 Markdown 标题链接及手动复制回退 |
-| `assets/draft.js` | 正文、源码选区和本地图片的草稿入口、行号与添加反馈 |
+| `assets/draft.js` | 正文、源码和本地图片的批注目标、直接添加到草稿的操作与反馈 |
 | `assets/image-viewer.js` | 本地图片和 Mermaid 图表的缩放、拖动与键盘操作 |
 | `assets/table-headers.js` | 长表格表头吸顶、宽表首列固定和横向滚动时的列宽对齐 |
 | `assets/code-copy.js` | 代码块原始宽度测量、折行选择、按钮避让和复制回退 |
 | `assets/appearance.js` | 宿主样式验证与应用、字体回退、宿主及系统主题选择 |
-| `assets/host-bridge.js` | MCP Apps 通信、当前对话草稿能力协商、文件及外部链接打开请求 |
+| `assets/host-bridge.js` | MCP Apps 通信、原生批注、草稿能力协商、文件及外部链接打开请求 |
 | `scripts/test-mcp.cjs`、`scripts/test-browser.cjs` | 服务和浏览器回归测试 |
 | `scripts/test-reader-tools.cjs` | 阅读位置、跳转返回、标题链接、图片缩放、固定表头与首列、代码折行和触屏回归测试 |
-| `scripts/test-draft.cjs` | 隔离的 iframe 宿主检查选区、图片、仅追加草稿、拒绝重试和跨文档切换 |
+| `scripts/test-draft.cjs` | 用模拟宿主检查文字和图片批注、直接添加到草稿、拒绝重试和跨文档切换 |
 | `scripts/test-host-styles.cjs` | 真实 iframe 模拟宿主的字体、配色、主题及回退集成验证 |
 | `scripts/test-watch.cjs`、`scripts/test-live-preview.cjs` | 文件监听与真实文件保存至页面更新的回归测试 |
 | `scripts/test-browser-launch.cjs`、`scripts/test-browser-preview.cjs`、`scripts/test-open-browser.cjs` | 默认浏览器启动、HTTP 服务及按钮联动回归 |
@@ -85,7 +85,12 @@ PowerShell 远程安装器测试使用本地 ZIP 和网络夹具，需要 `pwsh`
 
 服务测试覆盖 MCP 与渲染逻辑。浏览器测试覆盖图表、公式、目录、主题、源码复制、对话草稿和链接通信。宿主中的查看器选择及普通 Markdown 点击按[兼容性说明](compatibility.md)验收。市场产物测试见[市场分发](distribution.md#验证)。
 
-草稿测试通过本地模拟宿主控制连接时机和 `ui/message` 的响应，覆盖连接重试、页面恢复、切图和切换文档。真实 Codex 验收时，在草稿里先输入一句话，再从临时文档分别添加正文、源码和图片，检查原有文字仍在、附件只出现一次、对话没有自动发送。仅支持普通消息的宿主不应显示入口。
+本地测试用模拟宿主控制批注请求、连接时机和 `ui/message` 的响应。验收原生评论框时，还需在 Codex 内嵌预览里用临时文档检查以下操作。
+
+1. 选中正文和源码，分别点「添加到对话」。确认评论框指向选区，分别试填评论和取消。记录当前客户端是否允许留空确认。
+2. 在图片上悬停和打开大图后分别发起批注，检查目标与截图范围。取消后草稿应保持原样。
+3. 在草稿中先输入一句话，按住 Shift 点击按钮直接添加原文或原图。检查原有文字仍在、附件只出现一次、对话没有自动发送。
+4. 从草稿中的评论卡片重新打开批注，检查选区或图片是否仍正确。按 Esc 退出批注模式后，单击正文不应弹出评论框。
 
 服务入口校验宿主文件上下文后，将已授权文档交给文档监听 module。该 module 统一读取、渲染和组装文档快照；浏览器首次打开和监听过期后的重开也使用同一个 `open` interface。首次打开仍先显示一次读取的内容，首轮刷新追上读取或渲染期间的保存。领域词汇见 [GLOSSARY.md](../GLOSSARY.md)。
 
@@ -103,13 +108,16 @@ PowerShell 远程安装器测试使用本地 ZIP 和网络夹具，需要 `pwsh`
 
 阅读页每页调用一次同步接口 `connect(onDocument, onAppearance, onDraftReady)`，从返回值中读取适用的 `initialDocument`、`initialPosition`、`tocVisible`、`initialAppearance` 和 `surface` 字段。传入的目录设置优先于本地存储。是否提供 `openBrowser` 操作决定浏览器入口是否显示。
 
-- **Codex 内嵌预览**先绑定通知再读取初始值，读取失败时将 `Error` 交给阅读页。MCP Apps 初始化异步进行，文档可以先显示。各项能力调用共用初始化结果，页面暂停期间仍接收文档和 `hostContext` 更新。
-- **草稿回调** `onDraftReady` 可选。宿主首次成功连接时（包括失败后重试成功），只有明确支持追加草稿及相应内容类型，才会调用一次并传入可用的 `text` 或 `image` 操作。回调和页面恢复都会检查当前选区与已打开的图片。只有用户点击或用键盘激活按钮，才会追加草稿。
-- **独立浏览器预览**提供文档快照、初始位置、目录设置和 `browser` 标识，使用系统主题，不触发草稿回调。
+- **Codex 内嵌预览** 先绑定通知再读取初始值，读取失败时将 `Error` 交给阅读页。MCP Apps 初始化异步进行，文档可以先显示。各项能力调用共用初始化结果，页面暂停期间仍接收文档和 `hostContext` 更新。
+- **添加到对话** 可选回调 `onDraftReady` 先提供检测到的原生批注操作 `comment`。宿主协商成功后，仅在支持草稿及相应内容类型时补充 `text` 或 `image`。两次通知复用同一个对象，阅读页只绑定一次事件。仅支持普通消息的宿主不会启用直接添加。
+- **原生批注** 在点击时同步调用 [`document.oai.annotation.request`](https://learn.chatgpt.com/docs/annotations-extensibility#open-an-annotation-from-your-website)，传入当前选区的 `Range` 或可见的图片元素。返回 `accepted: true` 仅表示请求已受理，无法据此确认评论框已打开或评论已保存。插件不会补发 `ui/message`，也不会显示草稿添加成功。
+- **独立浏览器预览** 提供文档快照、初始位置、目录设置和 `browser` 标识，使用系统主题，不触发草稿回调。
 
-「在浏览器打开」通过可选的 `preferences.position` 传递滚动比例、行号、行摘要和段内位置。预览服务仅在第一次生成该会话的 HTML 时加入这个位置。有效的标题锚点优先级最高，其次是本次打开传入的位置，最后是浏览器本地进度。
+重新打开文档时默认从顶部开始，指定有效的标题锚点时优先跳到标题。「在浏览器打开」通过可选的 `preferences.position` 传递滚动比例、行号、行摘要和段内位置。预览服务仅在第一次生成该会话的 HTML 时加入这个位置。浏览器会展开目标所在的折叠块。
 
-页内跳转的起点只保存在当前页面内。页内返回和本地重开时，如果原位置在正文的代码块内，优先用代码内容摘要找到原块，再按块内比例恢复位置。代码改变或旧记录缺少摘要时仍按源码行定位。换窗续读沿用逻辑行号，适应不同窗口的折行宽度。
+独立浏览器页面离开时，通过 `saveReloadPosition` 在当前标签页的 `sessionStorage` 中暂存一个位置。下次加载时取出并清除，仅在同一文档的 `reload` 导航中使用。刷新时保留折叠块的默认开合状态。内嵌预览和浏览器都不再从 `localStorage` 读写文档进度。
+
+页内跳转的起点只保存在当前页面内。返回代码块时，优先用代码内容摘要找到原块，再按块内比例恢复位置。代码改变时按源码行定位。换窗阅读沿用逻辑行号，适应不同窗口的折行宽度。
 
 appearance module 只投影使用中的标准颜色及字体变量，采用 CSS 属性验证并清除替换快照中缺失的值；字体样式解析后仅保留本地或字体 MIME 内嵌来源的 `@font-face`。宿主主题优先于系统，没有宿主主题时响应系统变化；不相关上下文更新不会重画正文。图表使用相同主题和正文字体，并等待字体加载以确定文本布局。`test:styles` 验证模拟宿主支持、回退与来源边界，不代表当前 Codex 已实际提供完整样式。
 

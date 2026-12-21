@@ -1,64 +1,70 @@
 # Markdown Preview
 
-Markdown Preview 为 Codex 提供 Markdown 预览（Markdown preview），支持 `.md` 和 `.markdown`。在 Codex 文件标签页阅读文档，也可打开独立浏览器预览；保存 Markdown 后，正文、源码和目录自动更新。渲染基于 [Crossnote](https://github.com/shd101wyy/crossnote)。
+在 Codex 中预览 Markdown，保存后自动刷新。可转到浏览器阅读，或把文字和本地图片加入对话草稿。
 
-## 功能
-
-- 目录随滚动标出当前章节，窄窗口选中章节后自动收起。跳转后可一键返回原处，标题旁可复制页内 Markdown 链接。
-- 长表格保留表头，宽表横向滚动时可固定较短的首列。支持任务列表、代码语法高亮、长行折行和一键复制。
-- 点击本地图片或 Mermaid 图表可放大查看。支持 KaTeX 数学公式、本地文件和外部链接。
-- 切换到源码时标出对应行，返回阅读时跟随查看的位置。支持源码选区复制。
-- 在支持草稿的 Codex 内嵌预览中，选中文字或打开本地图片，点击[「添加到对话」](docs/compatibility.md#添加到对话)即可附到当前草稿，由你确认发送。
-- 嵌入预览优先使用宿主提供的主题、字体与配色，缺失时使用中性默认样式。
-- 保存后更新预览，保留阅读位置、源码视图和目录设置。在同一预览环境中重开文档时可[继续上次阅读](docs/compatibility.md#继续上次阅读)。
-- 点击「在浏览器打开」即可从当前段落继续阅读，适合分屏或换到另一块屏幕。
-- 只读预览。
+[快速安装](#安装) · [开始使用](#使用) · [更新插件](#更新) · [查看示例](docs/examples/preview-demo.md)
 
 ## 预览截图
 
-以下截图展示实际浏览器阅读页，包含目录导航、KaTeX 公式、Mermaid 图表和代码高亮。
+内嵌预览优先使用 Codex 的主题和字体，缺少主题时跟随系统。浏览器预览始终跟随系统外观。
 
-![Markdown Preview 浏览器预览，浅色主题](docs/images/browser-preview-light.jpg)
+![Markdown Preview 内嵌预览，浅色主题](docs/images/browser-preview-light.jpg)
 
-![Markdown Preview 浏览器预览，深色主题](docs/images/browser-preview-dark.jpg)
+<details>
+<summary>查看深色主题</summary>
+
+![Markdown Preview 内嵌预览，深色主题](docs/images/browser-preview-dark.jpg)
+
+</details>
+
+## 功能介绍
+
+| 使用场景 | 操作与效果 |
+| --- | --- |
+| 浏览长文 | 目录高亮当前章节，跳转后可点击「返回原处」。标题旁的图标可复制页内链接。 |
+| 查看图文 | 支持任务列表、折叠块和 KaTeX 公式。点击本地图片或 Mermaid 图表可放大。 |
+| 对比表格 | 长表滚动时保留表头。宽表可左右滚动，首列较窄时会自动固定。 |
+| 对照源码 | 正文与源码可按段落对照。代码块支持高亮、折行和一键复制，复制时保留缩进和换行。 |
+| 添加到对话 | 在 Codex 内嵌预览中引用正文、源码或本地图片。支持原生批注时可以附上评论，不会自动发送。 |
+| 浏览器阅读 | 点击「在浏览器打开」，默认浏览器会尽量定位到当前段落。请保持 Codex 对话开启。 |
+| 自动刷新 | 在编辑器中保存文档后，预览自动更新，保留阅读位置、源码视图和目录设置。 |
 
 ## 安装
 
-推荐通过 Codex 插件市场安装。需要 Node.js 22.12.0 或更新版本、Git 和支持 `plugin` 命令的 Codex CLI；`node` 必须在 `PATH` 中。市场包已携带运行依赖，无需 npm。
+需要 Node.js 22.12.0 或更高版本、Git 和支持 `plugin` 命令的 Codex CLI。请确保 `node` 在 `PATH` 中。市场包已包含运行依赖，无需 npm。
 
 ```sh
 codex plugin marketplace add Maker-Wen/markdown-preview --ref codex/marketplace
 codex plugin add markdown-preview@markdown-preview-marketplace
 ```
 
-需要从本地源码安装时，见[开发指南](docs/development.md#本地源码安装)。
+如需从源码安装，请参阅[开发指南](docs/development.md#本地源码安装)。
+
+## 使用
+
+1. 在 Codex 中新建对话，打开一个 `.md` 或 `.markdown` 文件。
+2. 从文件的查看器菜单选择 **Open in ChatGPT → Markdown Preview** 开启预览。
+
+Codex 会记住你的选择。在同一菜单中选择 **Built-in** 可切回内置查看器。
+
+选中正文或源码后，点击选区旁的「添加到对话」。点开本地图片后，这个按钮在大图左上角。
+
+如果弹出评论框，写下想法后点击对勾即可。只想把原文或原图加入草稿时，按住 Shift 点击「添加到对话」。
 
 ## 更新
 
-需要检查已注册市场并安装更新时，执行：
+依次运行以下命令，更新插件市场并安装最新版。
 
 ```sh
 codex plugin marketplace upgrade markdown-preview-marketplace
 codex plugin add markdown-preview@markdown-preview-marketplace
 ```
 
-插件更新后重新打开预览；已有页面不保证立即载入新的插件代码。
+更新后请重新打开预览或新建 Codex 对话。
 
-## 使用
+## 相关文档
 
-安装后打开新的 Codex 聊天，在 Markdown 文件的查看器菜单中选择 **Open in ChatGPT → Markdown Preview** 。Codex 使用保存的首选查看器；选择 **Built-in** 可返回内置查看器。
-
-## 使用范围
-
-- 本地图片仅从文档目录及其子目录读取；外部图片以说明文字替代。
-- 保存文件后自动刷新预览；宿主不支持自动刷新时，页面会显示提示。
-- 点击“在浏览器打开”可在默认浏览器阅读，并跟随当前文件保存自动刷新；使用时保持 Codex 聊天开启。
-
-## 文档
-
-- [兼容性说明](docs/compatibility.md)：渲染范围、链接行为与宿主要求。
-- [开发指南](docs/development.md)：环境准备、测试和本地源码安装。
-- [更新日志](CHANGELOG.md)与 [Markdown 示例](plugins/markdown-preview/tests/fixtures/markdown-sample.md)。
+[兼容性说明](docs/compatibility.md) · [开发指南](docs/development.md) · [更新日志](CHANGELOG.md) · [Markdown 语法示例](plugins/markdown-preview/tests/fixtures/markdown-sample.md)
 
 ## 作者
 
@@ -66,4 +72,4 @@ codex plugin add markdown-preview@markdown-preview-marketplace
 
 ## 致谢
 
-感谢 [Crossnote](https://github.com/shd101wyy/crossnote)、[KaTeX](https://github.com/KaTeX/KaTeX)、[Mermaid](https://github.com/mermaid-js/mermaid) 和 [Prism](https://github.com/PrismJS/prism) 的作者及贡献者。Crossnote 的许可见 [LICENSE](https://github.com/shd101wyy/crossnote/blob/develop/LICENSE.md)。
+感谢 [Crossnote](https://github.com/shd101wyy/crossnote)、[KaTeX](https://github.com/KaTeX/KaTeX)、[Mermaid](https://github.com/mermaid-js/mermaid) 和 [Prism](https://github.com/PrismJS/prism) 的作者及贡献者。本插件使用 Crossnote 渲染 Markdown，许可见 [LICENSE](https://github.com/shd101wyy/crossnote/blob/develop/LICENSE.md)。
