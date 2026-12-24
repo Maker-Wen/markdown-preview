@@ -16,7 +16,8 @@ concurrency:
 jobs:
   validate:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # The browser suites can take over 15 minutes on a hosted runner.
+    timeout-minutes: 25
     strategy:
       matrix:
         node-version: ['22.12.0', '24.x']
