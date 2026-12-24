@@ -46,7 +46,7 @@ NPM_CONFIG_ENGINE_STRICT=true npm run setup --prefix plugins/markdown-preview
 | `assets/reader.js` | 当前文档接收、展示、监听重连、页面暂停与恢复，以及目录、主题和源码交互 |
 | `assets/navigation.js` | 当前章节跟踪、跳转提示、切换正文和源码时的阅读位置恢复 |
 | `assets/outline.js` | 目录分层、分支开合、标题筛选和保存后的开合恢复 |
-| `assets/reading-location.js` | 用行摘要、代码块摘要与段内偏移定位原文，供页内返回、换窗阅读和浏览器刷新使用 |
+| `assets/reading-location.js` | 保存时按内容和出现顺序找回正文。页内返回和换窗阅读使用行摘要、代码块摘要与段内偏移。表格和代码块的横向位置、手动折行选择只在当前页面内恢复 |
 | `assets/reader-copy.js` | 整份 Markdown 和页内标题链接的复制、受限时的手动复制 |
 | `assets/find.js` | 按正文或源码查找，维护命中范围、高亮、计数与前后跳转 |
 | `assets/draft.js` | 正文、源码和本地图片的批注目标、直接添加到草稿的操作与反馈 |

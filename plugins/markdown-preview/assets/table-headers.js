@@ -58,8 +58,11 @@ window.createTableHeaders = function createTableHeaders(main, content) {
     const viewport = target.closest('.reader-table');
     const cells = columnsByViewport.get(viewport);
     if (!cells) return;
-    for (const cell of cells) cell.style.minWidth = '';
     const width = viewport.clientWidth;
+    if (!width) return;
+    // 清空列宽测量时浏览器会暂时缩小横滚范围，保留读者在最右几列的位置。
+    const left = viewport.scrollLeft;
+    for (const cell of cells) cell.style.minWidth = '';
     const first = cells[0].getBoundingClientRect().width;
     const freeze = first > 0 && first <= width * .3 && viewport.scrollWidth > width;
     viewport.toggleAttribute('data-frozen', freeze);
@@ -78,6 +81,7 @@ window.createTableHeaders = function createTableHeaders(main, content) {
       room -= size;
     }
     for (const { cell, size } of tail) cell.style.minWidth = (size + room / tail.length) + 'px';
+    if (left) viewport.scrollLeft = left;
   }
 
   const resize = new ResizeObserver(entries => {

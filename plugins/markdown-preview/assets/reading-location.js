@@ -72,5 +72,88 @@ window.createReadingLocation = function createReadingLocation({ main, content, s
     return { ratio: saved.ratio };
   }
 
-  return { capture, resolve };
+  // 保存前后按内容和出现次序找回普通正文。重名数量变了就保留原滚动位置，
+  // 避免改名时跳到别处的同名标题。折叠块继续按自己的层级和开合状态定位。
+  function trackPassage() {
+    if (content.hidden || main.scrollTop <= 1) return;
+    const block = navigation.topBlock();
+    if (!block || block.node.closest('details')) return;
+    const { node, top } = block;
+    const text = node.textContent;
+    const peers = () => [...content.querySelectorAll(node.localName + '[data-source-line]')]
+      .filter(item => item.textContent === text && !item.closest('details'));
+    const original = peers();
+    const index = original.indexOf(node);
+    return () => {
+      const current = peers();
+      if (current.length === original.length) return { node: current[index], top };
+    };
+  }
+
+  // 只在同一阅读页保存横滚位置，不随「在浏览器打开」传出。
+  const wideBlocks = 'table[data-source-line],pre[data-source-line]';
+  const viewport = block => block.matches('table') ? block.parentElement : block;
+
+  function captureBlocks(choice, pending) {
+    const states = new Map();
+    let hasState = false;
+    for (const block of content.querySelectorAll(wideBlocks)) {
+      const left = content.hidden ? pending?.get(block)?.left ?? 0 : viewport(block).scrollLeft;
+      const wrap = choice(block);
+      // 没有横滚的块也参加匹配，避免删除一段代码后，同语言的下一段继承它的状态。
+      states.set(block, { left, wrap });
+      if (left || wrap !== undefined) hasState = true;
+    }
+    if (!hasState) states.clear();
+    return states;
+  }
+
+  function groupBlocks(blocks) {
+    const groups = new Map();
+    for (const block of blocks) {
+      const key = block.localName + ':' + (block.dataset.readerLanguage || '') + ':' + block.textContent;
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(block);
+    }
+    return groups;
+  }
+
+  function matchBlocks(previous) {
+    if (!previous.size) return previous;
+    const matched = new Map();
+    const originals = [...previous.keys()], blocks = [...content.querySelectorAll(wideBlocks)];
+    const before = groupBlocks(originals);
+    const used = new Set();
+    // 先配对未改的内容，包括移动的块和数量不变的重复块。
+    for (const [key, group] of groupBlocks(blocks)) {
+      const old = before.get(key);
+      if (old?.length !== group.length) continue;
+      group.forEach((block, i) => {
+        matched.set(block, previous.get(old[i]));
+        used.add(old[i]);
+      });
+    }
+    // 只在块数量不变时尝试原位编辑，避免删除一段后状态落在下一段上。
+    if (originals.length === blocks.length) {
+      blocks.forEach((block, i) => {
+        const old = originals[i];
+        if (matched.has(block) || used.has(old) || block.localName !== old.localName
+            || block.tHead?.textContent !== old.tHead?.textContent
+            || block.dataset.readerLanguage !== old.dataset.readerLanguage) return;
+        matched.set(block, previous.get(old));
+      });
+    }
+    return matched;
+  }
+
+  function restoreHorizontal(states, fitColumns) {
+    for (const [block, state] of states) {
+      if (!state.left) continue;
+      if (block.matches('table')) fitColumns(block);
+      viewport(block).scrollLeft = state.left;
+    }
+    states.clear();
+  }
+
+  return { capture, resolve, trackPassage, captureBlocks, matchBlocks, restoreHorizontal };
 };

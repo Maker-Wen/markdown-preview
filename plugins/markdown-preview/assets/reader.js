@@ -11,6 +11,7 @@ window.initializeReader = function initializeReader({ nodes, host, mermaid }) {
   const expiredWatches = new Set();
   let browserRequest;
   let previousLocation;
+  let blockStates = new Map();
   const code = createCodeCopy($('content'), $('code-actions'));
   const headers = createTableHeaders($('main'), $('content'));
   const disclosures = createDisclosureState($('content'), target => {
@@ -53,7 +54,7 @@ window.initializeReader = function initializeReader({ nodes, host, mermaid }) {
     $('copy-all').disabled = !documentOutput?.text;
     draftActions?.reset();
     images.refresh();
-    code.refresh(sameFile);
+    code.refresh(blockStates);
     headers.replace();
     const count = outline.replace(sameFile);
     navigation.replace();
@@ -241,12 +242,15 @@ window.initializeReader = function initializeReader({ nodes, host, mermaid }) {
     reading.reset();
     $('view-read').setAttribute('aria-pressed', String(view === 'read'));
     $('toggle-source').setAttribute('aria-pressed', String(view === 'source'));
+    if (view === 'source') blockStates = locations.captureBlocks(code.choice);
     const realign = navigation.changeView(view, follow, () => {
       reader.dataset.view = view;
       $('source').hidden = view === 'read';
       $('content').hidden = view === 'source';
       tocLayout.cancel();
+      tocLayout.refresh();
     });
+    if (view === 'read') locations.restoreHorizontal(blockStates, headers.fitColumns);
     find.refresh(true);
     if (!follow) return;
     if (view === 'source') realign();
@@ -257,6 +261,7 @@ window.initializeReader = function initializeReader({ nodes, host, mermaid }) {
     generation++;
     stopWatching();
     documentOutput = null;
+    blockStates.clear();
     reading.reset();
     diagrams = [];
     $('open-browser').disabled = true;
@@ -294,11 +299,12 @@ window.initializeReader = function initializeReader({ nodes, host, mermaid }) {
       }
     } finally {
       if (drawing) activeDraws.delete(drawing);
-      for (const node of nodes) {
-        if (node.isConnected && node.querySelector('svg')) images.enable(node);
-      }
-      if (nodes.length && id === generation) {
+      // 切到源码再返回会取消旧定位，但仍在当前正文里的图表画完后，页面高度还会变化。
+      const current = nodes.filter(node => node.isConnected);
+      for (const node of current) if (node.querySelector('svg')) images.enable(node);
+      if (current.length && !suspended && !$('content').hidden) {
         navigation.refreshVisible();
+        tocLayout.refresh();
         find.refresh(true);
       }
     }
@@ -339,14 +345,18 @@ window.initializeReader = function initializeReader({ nodes, host, mermaid }) {
     $('name').textContent = output.name;
     document.title = output.name + ' · Markdown Preview';
     const previous = sameFile && reading.capture();
+    const resolvePassage = sameFile && !previous ? locations.trackPassage() : undefined;
+    blockStates = sameFile ? locations.captureBlocks(code.choice, blockStates) : new Map();
     showSource(output.text);
     setError('');
     const matches = disclosures.replace(output.html, sameFile);
+    blockStates = locations.matchBlocks(blockStates);
     diagrams = Array.from($('content').querySelectorAll('.mermaid'), node => ({ node, source: null }));
     $('toc').innerHTML = output.toc;
     refreshControls(sameFile);
+    if (!$('content').hidden) locations.restoreHorizontal(blockStates, headers.fitColumns);
     setWatchStatus(watching?.message, watching?.detail);
-    if (sameFile) return drawAndRestore(scroll, reading.resolve(previous, matches));
+    if (sameFile) return drawAndRestore(scroll, reading.resolve(previous, matches) || resolvePassage?.());
     reading.reset();
     const id = fragment();
     if (id) return revealHeading(id);
@@ -387,7 +397,11 @@ window.initializeReader = function initializeReader({ nodes, host, mermaid }) {
   // Native details toggles do not bubble. A parent opening can reveal charts
   // in descendants that were already open.
   $('content').addEventListener('toggle', event => {
+    if (!$('content').hidden) tocLayout.refresh();
     if (event.target.open) renderDiagrams();
+  }, true);
+  $('content').addEventListener('load', event => {
+    if (event.target.matches('img') && !$('content').hidden) tocLayout.refresh();
   }, true);
 
   $('toggle-source').addEventListener('click', () => setView('source'));
@@ -774,10 +788,12 @@ function createTocLayout({ reader, separator, toggle, main, pane, shade, navigat
     // 自动展开后，正文仍保留至少 700px。手动调过宽度的目录在本页保持展开。
     const automatic = reader.clientWidth >= defaultWidth + 700 && count > 1 && main.scrollHeight > main.clientHeight;
     const next = count > 0 && (preference ?? (preferredWidth !== defaultWidth || automatic));
-    const anchor = next !== visible && main.scrollTop && navigation.topBlock();
+    const changed = next !== visible;
+    const anchor = changed && main.scrollTop && navigation.topBlock();
     visible = next;
     draw();
     if (anchor) main.scrollBy({ top: anchor.node.getBoundingClientRect().top - anchor.top, behavior: 'instant' });
+    if (changed && visible) navigation.sync(true);
   }
 
   function draw() {

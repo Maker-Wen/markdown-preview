@@ -192,6 +192,19 @@ test('the local installer preserves the portable MCP command and plugin-relative
   assert.deepEqual(staged.server, { command: 'node', args: ['${PLUGIN_ROOT}/scripts/server.cjs'] });
 });
 
+test('安装器自检能从包含替换特殊字符的目录启动真实 MCP 服务', async t => {
+  const { smoke } = require(installer);
+  const source = path.resolve(__dirname, '../plugins/markdown-preview');
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'markdown $$ $&-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  for (const dir of ['scripts', 'node_modules']) {
+    await fs.symlink(path.join(source, dir), path.join(root, dir), 'junction');
+  }
+  await fs.copyFile(path.join(source, 'mcp.json'), path.join(root, 'mcp.json'));
+  await fs.writeFile(path.join(root, 'README.md'), '# 自检\n');
+  await smoke(root);
+});
+
 test('fresh installation dependency failure leaves no registered marketplace or prepared directory', { skip: !supported }, async t => {
   const f = await fixture(t);
   failed(f.run(), /执行失败（73）/);

@@ -155,7 +155,7 @@ const { StdioClientTransport } = require('./node_modules/@modelcontextprotocol/s
  const { mcpServers } = JSON.parse(await fs.readFile('mcp.json','utf8'));
  const server = mcpServers.markdown_preview;
  assert.equal(server.command,'node','Codex 插件启动命令应为 node，不能写入本机绝对路径。');
- const args = server.args.map(arg => arg.replaceAll('\${PLUGIN_ROOT}',process.cwd()));
+ const args = server.args.map(arg => arg.replaceAll('\${PLUGIN_ROOT}', () => process.cwd()));
  const client = new Client({name:'markdown-preview-installer',version:'0.1.0'});
  const transport = new StdioClientTransport({command:server.command,args:['--no-global-search-paths',...args],stderr:'pipe'});
  transport.stderr?.on('data', () => {});
@@ -280,4 +280,4 @@ async function main(argv = process.argv.slice(2)) {
 }
 
 if (require.main === module) main().catch(error => { console.error(`安装失败：${error.message}`); process.exitCode = 1; });
-module.exports = { main };
+module.exports = { main, smoke };

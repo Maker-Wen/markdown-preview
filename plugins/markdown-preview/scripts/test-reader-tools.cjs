@@ -277,6 +277,91 @@ test('智能目录只在宽窗口的多标题长文中自动展开，不覆盖�
   assert.ok(await pane.isVisible());
 });
 
+test('拉宽窗口自动展开目录时，当前章节出现在目录工具栏下方', async t => {
+  const text = '# 手册\n\n' + Array.from({ length: 52 }, (_, i) =>
+    '## 章节 ' + i + '\n\n' + paragraphs(4)).join('');
+  const { page } = await preview(t, text);
+  const pane = page.locator('aside');
+  await page.setViewportSize({ width: 840, height: 560 });
+  await scrollTo(page.locator('article h2').nth(39));
+  await settle(page);
+  const active = pane.locator('a[aria-current]');
+  assert.equal((await active.textContent()).trim(), '章节 39');
+  assert.ok(await pane.isHidden());
+  await page.setViewportSize({ width: 1050, height: 560 });
+  await settle(page);
+  assert.equal(await active.innerText(), '章节 39');
+  const row = await active.boundingBox(), tools = await pane.locator('.toc-tools').boundingBox();
+  assert.ok(row.y >= tools.y + tools.height && row.y + row.height <= 560);
+  await pane.evaluate(el => { el.scrollTop = 0; });
+  await page.setViewportSize({ width: 1051, height: 560 });
+  await settle(page);
+  assert.equal(await pane.evaluate(el => el.scrollTop), 0, '目录已经打开时，保留手动浏览的位置');
+});
+
+test('图表绘制后重新判断自动目录，尊重手动收起', async t => {
+  const intro = '# 手册\n\n## 流程\n\n';
+  const chart = intro + '~~~mermaid\nflowchart TB\nA --> B --> C --> D --> E --> F --> G\n~~~\n';
+  const { page } = await preview(t, intro);
+  await page.setViewportSize({ width: 1040, height: 550 });
+  await settle(page);
+  const pane = page.locator('aside');
+  assert.ok(await pane.isHidden());
+  for (const opened of [true, false]) {
+    await saveDocument(page, chart);
+    await page.locator('.mermaid svg').waitFor();
+    await settle(page);
+    assert.ok(await page.locator('main').evaluate(el => el.scrollHeight > el.clientHeight));
+    assert.equal(await pane.isVisible(), opened);
+    if (opened) {
+      assert.equal(await page.evaluate(() => localStorage.getItem('markdown-preview:toc')), null);
+      await page.locator('#toggle-toc').click();
+    }
+  }
+});
+
+test('图表绘制期间切到源码再返回，目录和搜索按画完后的正文更新', async t => {
+  const intro = '# 手册\n\n## 流程\n\n';
+  const { page } = await preview(t, intro);
+  await page.setViewportSize({ width: 1040, height: 550 });
+  await page.evaluate(() => {
+    const run = mermaid.run;
+    mermaid.run = async function (...args) {
+      mermaid.run = run;
+      await new Promise(resolve => { window.finishChart = resolve; });
+      return run.apply(this, args);
+    };
+  });
+  await saveDocument(page, intro + '~~~mermaid\nflowchart TB\nA[确认收件] --> B --> C --> D --> E --> F --> G\n~~~\n');
+  await page.waitForFunction(() => window.finishChart !== undefined);
+  await page.locator('#toggle-source').click();
+  await page.locator('#view-read').click();
+  assert.ok(await page.locator('aside').isHidden());
+  await page.locator('#toggle-search').click();
+  await page.locator('#find-query').fill('确认收件');
+  assert.equal(await page.locator('#find-count').innerText(), '0 / 0');
+  await page.evaluate(() => window.finishChart());
+  await page.locator('.mermaid svg').waitFor();
+  await settle(page);
+  assert.ok(await page.locator('aside').isVisible());
+  assert.equal(await page.locator('#find-count').innerText(), '1 / 1');
+  assert.equal(await page.evaluate(() => [...CSS.highlights.get('current-match')][0].toString()), '确认收件');
+});
+
+test('自动目录随折叠内容和当前视图的实际高度更新', async t => {
+  const text = '# 手册\n\n## 日志\n\n<details>\n<summary>查看日志</summary>\n\n' + paragraphs(25) + '</details>';
+  const { page } = await preview(t, text);
+  await page.setViewportSize({ width: 1040, height: 550 });
+  await settle(page);
+  const pane = page.locator('aside');
+  assert.ok(await pane.isHidden());
+  for (const [selector, expected] of [['summary', true], ['summary', false], ['#toggle-source', true], ['#view-read', false]]) {
+    await page.locator(selector).click();
+    await settle(page);
+    assert.equal(await pane.isVisible(), expected, selector);
+  }
+});
+
 test('按层级收起目录，筛选保留上级，清空恢复原来的分支，保存后仍可跳转', async t => {
   const guide = '# 阅读手册\n\n## 下载\n\n#### 离线清单\n\n' + paragraphs(25) +
     '## 帮助\n\n### 如何离线？\n\n' + paragraphs(15) + '### 其他问题\n\n' + paragraphs(8);
@@ -458,6 +543,59 @@ test('文档信息可以收起，保存时与同名正文折叠块分别保留�
   assert.equal(await metadata.evaluate(el => el.open), false);
   assert.equal(await panels.last().evaluate(el => el.open), true);
   assert.ok(await panels.last().locator('summary').evaluate(el => el === document.activeElement));
+});
+
+test('保存时文档头的高度和默认开合改变，普通正文仍停在原段落', async t => {
+  const body = '# 手册\n\n' + paragraphs(48);
+  const fields = 'title: 阅读\nauthor: 小夏\ndate: 2026-12-24\ntags: [文档]\nstatus: 草稿\nversion: 1';
+  const document = header => '---\n' + header + '\n---\n\n' + body;
+  const { page } = await preview(t, document(fields));
+  const anchor = page.locator('article p').nth(30);
+  await scrollTo(anchor);
+  await settle(page);
+  const before = await top(anchor);
+  for (const header of [fields + '\nstage: 审核', 'description: |\n' + '  说明文字\n'.repeat(12), fields]) {
+    await saveDocument(page, document(header));
+    await settle(page);
+    assert.ok(Math.abs(await top(anchor) - before) < 1, '文档头不应推走当前段落');
+  }
+  await page.locator('main').evaluate(el => { el.scrollTop = 0; });
+  await saveDocument(page, document('title: 新标题'));
+  await settle(page);
+  assert.equal(await page.locator('main').evaluate(el => el.scrollTop), 0);
+});
+
+test('增删文档头时，重复段落和相同的代码块不会认错位置', async t => {
+  const example = '~~~js\n' + 'example'.repeat(45) + '\n~~~\n\n';
+  const body = '# 操作步骤\n\n' + '再次打开文件。\n\n'.repeat(24) + example + example + paragraphs(16);
+  const { page } = await preview(t, body);
+  await page.setViewportSize({ width: 960, height: 560 });
+  await settle(page);
+  const code = page.locator('article pre');
+  await code.last().evaluate(el => { el.scrollLeft = 125; });
+  const anchor = page.locator('article p').nth(23);
+  await scrollTo(anchor);
+  await settle(page);
+  const before = await top(anchor);
+  const header = '---\ntitle: 阅读\n---\n\n';
+  for (const next of [header + body, body, header + body + '补充。\n\n', body]) {
+    await saveDocument(page, next);
+    await settle(page);
+    assert.ok(Math.abs(await top(anchor) - before) < 1);
+    assert.deepEqual(await code.evaluateAll(list => list.map(el => el.scrollLeft)), [0, 125]);
+  }
+});
+
+test('修改正在读的同名标题时，保存不会跳回前面的同名章节', async t => {
+  const text = '# 接口\n\n## 初始化\n\n### 参数\n\n' + paragraphs(16) + '## 刷新\n\n### 参数\n\n' + paragraphs(20);
+  const { page } = await preview(t, text);
+  const target = page.locator('article h3').last();
+  await scrollTo(target);
+  await settle(page);
+  const before = await top(target);
+  await saveDocument(page, text.replace('## 刷新\n\n### 参数', '## 刷新\n\n### 网络参数'));
+  await settle(page);
+  assert.ok(Math.abs(await top(target) - before) < 1);
 });
 
 test('全文搜索按正文计数，可跨行内格式、前后循环并展开嵌套结果，关闭后不改变选区和源码', async t => {
@@ -918,6 +1056,103 @@ test('搜索长表末列时，命中在吸顶表头下方、固定首列右侧�
           && main.scrollWidth === main.clientWidth;
       }), colorScheme + ' ' + width);
     }
+  }
+});
+
+test('宽表的横向阅读位置跨视图和保存保留，搜索不会拉回已滚走的读者', async t => {
+  const table = '| 序号 | 文件名称 | 最近更新时间 | 下载方式 | 文件大小 | 下载状态 | 备注 | 统计时间 | 负责人 | 核对结果 |\n'
+    + '|---|---|---|---|---:|---|---|---|---|---|\n' + Array.from({ length: 30 }, (_, i) =>
+      '| ' + i + ' | 离线下载 | 2026 年 12 月 | 自动 | 213.4 MB | 正常 | 特别说明 | 2026-12-24 | 小夏 | '
+        + (i === 15 ? '目标单元' : '未完成') + ' |').join('\n');
+  const { page } = await preview(t, table);
+  await page.locator('#toggle-search').click();
+  await page.locator('#find-query').fill('目标单元');
+  await settle(page);
+  const box = page.locator('.reader-table');
+  const left = () => box.evaluate(el => el.scrollLeft);
+  const start = await left();
+  assert.ok(start > 0);
+  await page.locator('#toggle-source').click();
+  await settle(page);
+  await page.locator('#view-read').click();
+  await settle(page);
+  assert.equal(await left(), start);
+  await saveDocument(page, '新说明\n\n' + table);
+  await settle(page);
+  assert.equal(await left(), start);
+  assert.ok(await box.evaluate(el => {
+    const hit = [...CSS.highlights.get('current-match')][0].getBoundingClientRect();
+    return hit.right <= el.getBoundingClientRect().right &&
+      document.elementFromPoint(hit.x + 2, hit.y + 2)?.closest('td')?.textContent === '目标单元';
+  }));
+  await saveDocument(page, '新说明\n\n' + table.replace('未完成', '已完成'));
+  await settle(page);
+  assert.equal(await left(), start, '修改别行时保留宽表位置');
+  await box.evaluate(el => { el.scrollLeft = 0; el.closest('main').scrollTop = 0; });
+  await saveDocument(page, table + '\n\n后文');
+  await settle(page);
+  assert.equal(await left(), 0);
+  assert.equal(await page.locator('main').evaluate(el => el.scrollTop), 0);
+});
+
+test('长代码保存后保留各自的横向位置，换文件时清空', async t => {
+  const first = '~~~js\nconsole.log("' + 'value'.repeat(50) + '");\n~~~\n\n';
+  const second = '~~~js\nconsole.log("' + 'word'.repeat(60) + '");\n~~~\n\n';
+  const { page } = await preview(t, first + second);
+  await page.setViewportSize({ width: 960, height: 560 });
+  await settle(page);
+  const code = page.locator('article pre');
+  const positions = () => code.evaluateAll(list => list.map(el => el.scrollLeft));
+  await code.evaluateAll(list => list.forEach((el, i) => { el.scrollLeft = (i + 1) * 125; }));
+  await saveDocument(page, second + first + '后文');
+  await settle(page);
+  assert.deepEqual(await positions(), [250, 125]);
+  await saveDocument(page, second.replace('word', 'text') + first);
+  await settle(page);
+  assert.deepEqual(await positions(), [250, 125], '编辑同一个代码块时保留位置');
+  await page.evaluate(() => {
+    const toolOutput = { ...window.openai.toolOutput, resourceUri: 'codex-resource://other' };
+    window.dispatchEvent(new CustomEvent('openai:set_globals', { detail: { globals: { toolOutput } } }));
+  });
+  await settle(page);
+  assert.deepEqual(await positions(), [0, 0]);
+});
+
+test('查看源码时保存，移位的代码块仍保留手动关闭折行后的横向位置', async t => {
+  const first = '~~~js\nconsole.log("' + 'first'.repeat(32) + '");\n~~~\n\n';
+  const second = '~~~js\nconsole.log("' + 'second'.repeat(32) + '");\n~~~\n\n';
+  const { page } = await preview(t, first + second);
+  await page.locator('.wrap-code').first().click();
+  const code = page.locator('article pre');
+  await code.first().evaluate(el => { el.scrollLeft = 148; });
+  await page.locator('#toggle-source').click();
+  await saveDocument(page, '# 新标题\n\n' + first + second);
+  await page.locator('#view-read').click();
+  await settle(page);
+  assert.deepEqual(await code.evaluateAll(list => list.map(el => el.scrollLeft)), [148, 0]);
+  await saveDocument(page, '# 新标题\n\n' + second.replace('second', 'changed'));
+  await settle(page);
+  assert.equal(await page.locator('.wrap-code').getAttribute('aria-pressed'), 'true');
+  assert.equal(await code.evaluate(el => el.scrollLeft), 0);
+});
+
+test('相同代码块分别记住横滚和折行，删前一块或改后一块不会串位', async t => {
+  const sample = word => '~~~js\n' + word.repeat(40) + '\n~~~\n\n';
+  const a = sample('first'), b = sample('second');
+  const { page } = await preview(t, a + b + b);
+  const code = page.locator('article pre');
+  const states = () => code.evaluateAll(list => list.map(el => [el.scrollLeft, el.parentElement.hasAttribute('data-wrapped')]));
+  await page.locator('.wrap-code').nth(1).click();
+  await code.nth(1).evaluate(el => { el.scrollLeft = 145; });
+  await saveDocument(page, b + b);
+  await settle(page);
+  assert.deepEqual(await states(), [[145, false], [0, true]]);
+  await page.locator('.wrap-code').last().click();
+  await code.last().evaluate(el => { el.scrollLeft = 265; });
+  for (const text of [b + sample('changed'), b + b]) {
+    await saveDocument(page, text);
+    await settle(page);
+    assert.deepEqual(await states(), [[145, false], [265, false]]);
   }
 });
 
