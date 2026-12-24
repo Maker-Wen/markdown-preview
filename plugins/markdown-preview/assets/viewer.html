@@ -508,6 +508,7 @@
       article#content {
         --column-width: 720px;
         --inset: 24px;
+        --heading-link-width: max(20px, var(--inset));
         --top-inset: 24px;
         --section-gap: 46px;
         --title-ink: var(--color-text-primary, light-dark(#1d1e21, #f4f4f5));
@@ -518,7 +519,6 @@
         padding: var(--top-inset) var(--inset) 72px;
         font: 16px/1.6875 var(--reader-font);
         overflow-wrap: anywhere;
-        line-break: strict;
       }
 
       article#content:empty {
@@ -536,7 +536,6 @@
         font-weight: 620;
         line-height: 1.38;
         margin: 18px 0 6px;
-        text-wrap: balance;
         scroll-margin-top: 20px;
       }
 
@@ -590,27 +589,25 @@
         color: var(--muted);
       }
 
-      /* Share the gutter with the button. A balanced multiline heading
-         can end in a full line, so anchor to its box, not a trailing space. */
+      /* 复制按钮与标题首行对齐，并借用一部分页边距。 */
       article#content :is(h1,h2,h3,h4,h5,h6):has(> .copy-heading) {
-        --link-size: clamp(22px, 7cqi, 28px);
         position: relative;
         width: fit-content;
-        max-width: calc(100% + 10px);
-        padding-inline-end: var(--link-size);
-        margin-inline-end: -10px;
+        max-width: calc(100% + var(--inset));
+        padding-inline-end: var(--heading-link-width);
+        margin-inline-end: calc(-1 * var(--inset));
       }
 
       article#content button.copy-heading {
         display: inline-flex;
         position: absolute;
         inset-inline-end: 0;
-        top: 50%;
+        top: .5lh;
         transform: translateY(-50%);
         align-items: center;
         justify-content: center;
-        width: var(--link-size);
-        height: var(--link-size);
+        width: var(--heading-link-width);
+        height: 28px;
         padding: 0;
         border: 0;
         border-radius: 6px;
@@ -668,11 +665,6 @@
       article#content ul,
       article#content ol {
         margin: 0 0 15px;
-      }
-
-      article#content p,
-      article#content li {
-        text-wrap: pretty;
       }
 
       article#content :is(p,li,h1,h2,h3) {
@@ -1045,7 +1037,6 @@
         font-size: 14px;
         line-height: 1.48;
         font-variant-numeric: tabular-nums;
-        line-break: auto;
       }
 
       article#content table.simple-table {
@@ -1059,7 +1050,6 @@
       article#content td,
       article#content th {
         padding: 8.5px var(--cell-padding);
-        text-wrap: pretty;
         overflow-wrap: normal;
         vertical-align: middle;
       }
@@ -1111,7 +1101,6 @@
 
         article#content :is(td,th) {
           padding-block: 7px;
-          text-wrap: balance;
         }
 
         article#content .simple-table td:not([data-reader-short]),
@@ -1151,7 +1140,6 @@
         background: color-mix(in srgb, var(--ink) 6%, var(--paper));
         color: inherit;
         font: .85em/1.45 var(--mono-font);
-        line-break: auto;
         text-autospace: no-autospace;
       }
 
@@ -1177,7 +1165,6 @@
         background: var(--side);
         color: var(--ink);
         font: 13.5px/1.68 var(--mono-font);
-        line-break: auto;
         tab-size: 4;
         text-shadow: none;
       }
@@ -1873,14 +1860,18 @@
           min-height: 44px;
         }
 
+        article#content {
+          --heading-link-width: clamp(22px, 7cqi, 28px);
+        }
+
         article#content button.copy-heading {
           height: 32px;
           opacity: 1;
         }
 
         @container reader-pane (min-width:340px) {
-          article#content :is(h1,h2,h3,h4,h5,h6):has(> button.copy-heading) {
-            --link-size: 32px;
+          article#content {
+            --heading-link-width: 32px;
           }
         }
       }

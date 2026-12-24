@@ -359,20 +359,28 @@ test('已有的字号和密度记录不改变默认排版，目录偏好仍然�
   assert.ok(await page.locator('aside').isVisible());
 });
 
-test('标题、段落和引用跟随阅读栏宽度，硬换行保留，正文不插入额外断点', async t => {
-  const text = '# 预览\n\n## 下载\n\n### 书签\n\n第一行<br>第二行\n\n'
-    + '> 下载中途断网，本机的书签仍然可用。等网络恢复，阅读器会从上次保存的位置继续。';
+test('标题、段落、列表、引用和表格长文本自然换行，保留原文的硬换行', async t => {
+  const text = '# 预览\n\n## 下载\n\n### 关闭自动同步后再打开阅读器，如何在另一台设备上找回原来的书签\n\n'
+    + '#### 设备\n\n##### 记录\n\n###### 时间\n\n第一行<br>第二行\n\n'
+    + '> 下载中途断网，本机的书签仍然可用。等网络恢复，阅读器会从上次保存的位置继续。\n\n'
+    + '- 重新连接网络后继续同步\n\n| 设备 | 如何恢复之前的阅读进度 |\n|---|---|\n| 手机 | 在书架里重新打开上次的书 |';
   const { page } = await preview(t, text);
-  for (const width of [320, 540, 1200]) {
+  for (const width of [320, 540, 590, 1200]) {
     await page.setViewportSize({ width, height: 660 });
     const narrow = width <= 540;
     const layout = await page.locator('article').evaluate(article => {
       const style = selector => getComputedStyle(article.querySelector(selector));
       const pane = article.closest('main');
       const quote = article.querySelector('blockquote');
+      const title = article.querySelector('h3');
+      const link = title.querySelector('.copy-heading').getBoundingClientRect();
       return {
         width: article.clientWidth, overflow: pane.scrollWidth - pane.clientWidth,
         headings: ['h1', 'h2', 'h3'].map(tag => style(tag).fontSize),
+        adjusted: ['h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'p', 'li', 'blockquote p', 'th:last-child', 'td:last-child']
+          .filter(tag => style(tag).textWrap !== 'wrap' || style(tag).lineBreak !== 'auto'),
+        firstLine: title.getBoundingClientRect().top + parseFloat(style('h3').lineHeight) / 2,
+        linkCenter: link.top + link.height / 2,
         body: [style('p').fontSize, style('p').lineHeight, style('p').marginBottom],
         line: [style('blockquote').borderInlineStartWidth, style('blockquote').backgroundColor],
         gap: style('blockquote').marginBlockStart,
@@ -382,6 +390,8 @@ test('标题、段落和引用跟随阅读栏宽度，硬换行保留，正文�
     });
     assert.equal(layout.width, Math.min(720, width));
     assert.equal(layout.overflow, 0);
+    assert.deepEqual(layout.adjusted, [], '标题和正文应使用浏览器的自然换行，窗宽 ' + width);
+    assert.ok(Math.abs(layout.linkCenter - layout.firstLine) < 1, '复制链接应与标题首行对齐');
     assert.deepEqual(layout.headings, narrow ? ['24px', '20px', '17px'] : ['27px', '22px', '18px']);
     assert.deepEqual(layout.body, narrow ? ['16px', '26px', '13px'] : ['16px', '27px', '15px']);
     assert.deepEqual(layout.line, ['3px', 'rgba(0, 0, 0, 0)']);
