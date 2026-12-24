@@ -21,6 +21,7 @@ async function main() {
     assert.doesNotMatch(listing, /node_modules/);
     assert.doesNotMatch(listing, /\.git\//);
     assert.doesNotMatch(listing, /^markdown-preview-v1\.0\.0\/dist\//m);
+    assert.doesNotMatch(listing, /^markdown-preview-v1\.0\.0\/dev\//m);
     const sums = await fs.readFile(files[2], 'utf8');
     assert.match(sums, /markdown-preview-v1\.0\.0\.tar\.gz/);
     assert.match(sums, /markdown-preview-v1\.0\.0\.zip/);

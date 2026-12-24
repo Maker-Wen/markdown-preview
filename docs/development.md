@@ -143,7 +143,7 @@ Windows PowerShell：
 
 也可使用跨平台入口 `node scripts/install.cjs`。重跑同一命令可更新本地安装。
 
-安装器在临时目录准备源码和生产依赖，完成 MCP 自检后注册市场并安装插件。默认安装目录为 `~/.local/share/markdown-preview/marketplace`，安装后的 MCP 配置使用当前 Node.js 的绝对路径。
+安装器在临时目录准备源码和生产依赖，按 `mcp.json` 中的启动命令完成 MCP 自检后注册市场并安装插件。默认安装目录为 `~/.local/share/markdown-preview/marketplace`。Codex 不接受插件把本机绝对路径用作启动命令，因此安装器保留 `node`。请确保 Codex 能从 `PATH` 找到 Node.js。
 
 | 参数 | 用途 |
 | --- | --- |

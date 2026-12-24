@@ -47,6 +47,7 @@ function parseArgs(argv) {
 function shouldCopy(source) {
   const relative = path.relative(ROOT, source);
   if (!relative) return true;
+  if (relative.split(path.sep)[0] === 'dev') return false;
   return relative.split(path.sep).every(part => !EXCLUDED.has(part));
 }
 
