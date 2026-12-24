@@ -1,11 +1,17 @@
 'use strict';
 
 window.createTableHeaders = function createTableHeaders(main, content) {
-  // A table is its own horizontal scroll container, so position: sticky
-  // inside it cannot track the page. Move the original row group vertically
-  // only. Column widths, links and horizontal scrolling then stay native.
+  // 横向滚动交给外层，表头仅跟随阅读区上下移动，保留原始单元格和链接。
   const visible = new Set();
+  const columnsByViewport = new WeakMap();
   let frame;
+
+  // 定位到数据行时也使用相同的吸顶条件，提前留出表头所在的位置。
+  function pinnedHeight(table) {
+    if (table.rows.length < 7 || !table.tHead) return 0;
+    const height = table.tHead.offsetHeight;
+    return height <= main.clientHeight / 3 ? height : 0;
+  }
 
   function update() {
     frame = null;
@@ -13,10 +19,10 @@ window.createTableHeaders = function createTableHeaders(main, content) {
     const offsets = [];
     for (const table of visible) {
       const head = table.tHead;
-      const height = head.offsetHeight;
-      const distance = pane.top - table.getBoundingClientRect().top - table.clientTop;
+      const height = pinnedHeight(table);
+      const distance = pane.top - table.getBoundingClientRect().top;
       const limit = table.clientHeight - height;
-      const y = height > pane.height / 3 ? 0 : Math.max(0, Math.min(distance, limit));
+      const y = height ? Math.max(0, Math.min(distance, limit)) : 0;
       offsets.push([head, y]);
     }
     for (const [head, y] of offsets) {
@@ -44,18 +50,23 @@ window.createTableHeaders = function createTableHeaders(main, content) {
   // Keep the real cells (including links) in the horizontal scroller. An
   // oversized label would leave too little space to compare other columns.
   function markShift(event) {
-    const table = event.currentTarget;
-    table.toggleAttribute('data-shifted', table.scrollLeft > 0);
+    const viewport = event.currentTarget;
+    viewport.toggleAttribute('data-shifted', viewport.scrollLeft > 0);
   }
 
-  function fitColumns(table) {
-    const cells = [...table.tHead.rows[0].cells];
+  function fitColumns(target) {
+    const viewport = target.closest('.reader-table');
+    const cells = columnsByViewport.get(viewport);
+    if (!cells) return;
+    const width = viewport.clientWidth;
+    if (!width) return;
+    // 清空列宽测量时浏览器会暂时缩小横滚范围，保留读者在最右几列的位置。
+    const left = viewport.scrollLeft;
     for (const cell of cells) cell.style.minWidth = '';
-    const width = table.clientWidth;
     const first = cells[0].getBoundingClientRect().width;
-    const freeze = first > 0 && first <= width * .3 && table.scrollWidth > width;
-    table.toggleAttribute('data-frozen', freeze);
-    table.style.scrollPaddingInlineStart = freeze ? first + 'px' : '';
+    const freeze = first > 0 && first <= width * .3 && viewport.scrollWidth > width;
+    viewport.toggleAttribute('data-frozen', freeze);
+    viewport.style.scrollPaddingInlineStart = freeze ? first + 'px' : '';
     if (!freeze) return;
 
     // At the right edge leave whole columns next to the pinned label, not
@@ -70,31 +81,43 @@ window.createTableHeaders = function createTableHeaders(main, content) {
       room -= size;
     }
     for (const { cell, size } of tail) cell.style.minWidth = (size + room / tail.length) + 'px';
+    if (left) viewport.scrollLeft = left;
   }
 
   const resize = new ResizeObserver(entries => {
     for (const { target } of entries) {
-      if (target.matches('table')) fitColumns(target);
+      if (target.matches('.reader-table')) fitColumns(target);
     }
     schedule();
   });
   main.addEventListener('scroll', schedule);
 
-  return function replace() {
+  function replace() {
     intersection.disconnect();
     resize.disconnect();
     visible.clear();
     for (const table of content.querySelectorAll('table')) {
-      if (!table.tHead?.rows[0]?.cells.length) continue;
+      // 按表格所在位置的实际宽度排版，兼顾引用和折叠块内的窄表格。
+      const wrapper = document.createElement('div');
+      wrapper.className = 'reader-table';
+      table.replaceWith(wrapper);
+      wrapper.append(table);
+      const cells = table.tHead?.rows[0]?.cells;
+      if (!cells?.length) continue;
+      const merged = table.querySelector('[colspan],[rowspan]');
+      if (cells.length < 5 && !merged) table.classList.add('simple-table');
       if (table.rows.length >= 7) intersection.observe(table);
       resize.observe(table.tHead);
-      if (table.tHead.rows[0].cells.length < 2 || table.querySelector('[colspan],[rowspan]')) continue;
-      table.addEventListener('scroll', markShift);
-      resize.observe(table);
+      if (cells.length < 2 || merged) continue;
+      columnsByViewport.set(wrapper, cells);
+      wrapper.addEventListener('scroll', markShift);
+      resize.observe(wrapper);
     }
     if (content.querySelector('thead')) {
       resize.observe(main);
       resize.observe(content);
     }
-  };
+  }
+
+  return { replace, pinnedHeight, fitColumns };
 };

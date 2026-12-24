@@ -152,8 +152,12 @@ const fs = require('node:fs/promises');
 const { Client } = require('./node_modules/@modelcontextprotocol/sdk/dist/cjs/client/index.js');
 const { StdioClientTransport } = require('./node_modules/@modelcontextprotocol/sdk/dist/cjs/client/stdio.js');
 (async () => {
+ const { mcpServers } = JSON.parse(await fs.readFile('mcp.json','utf8'));
+ const server = mcpServers.markdown_preview;
+ assert.equal(server.command,'node','Codex 插件启动命令应为 node，不能写入本机绝对路径。');
+ const args = server.args.map(arg => arg.replaceAll('\${PLUGIN_ROOT}', () => process.cwd()));
  const client = new Client({name:'markdown-preview-installer',version:'0.1.0'});
- const transport = new StdioClientTransport({command:process.execPath,args:['--no-global-search-paths',path.resolve('scripts/server.cjs')],stderr:'pipe'});
+ const transport = new StdioClientTransport({command:server.command,args:['--no-global-search-paths',...args],stderr:'pipe'});
  transport.stderr?.on('data', () => {});
  try {
   await client.connect(transport);
@@ -228,9 +232,6 @@ async function main(argv = process.argv.slice(2)) {
     const version = `${data.manifest.version.split('+')[0]}+codex.${hash.digest('hex').slice(0, 16)}`;
     await writeJson(path.join(plugin, 'plugin.json'), { ...data.manifest, version });
     await writeJson(path.join(plugin, '.codex-plugin/plugin.json'), { ...data.overlay, version });
-    const mcp = await readJson(path.join(plugin, 'mcp.json'));
-    mcp.mcpServers.markdown_preview.command = process.execPath;
-    await writeJson(path.join(plugin, 'mcp.json'), mcp);
     await fs.mkdir(path.join(prepared, '.agents/plugins'), { recursive: true });
     await writeJson(path.join(prepared, '.agents/plugins/marketplace.json'), data.catalog);
     await writeJson(path.join(prepared, MARKER), { installer: PLUGIN, format: 1, version, node: process.execPath });
@@ -279,4 +280,4 @@ async function main(argv = process.argv.slice(2)) {
 }
 
 if (require.main === module) main().catch(error => { console.error(`安装失败：${error.message}`); process.exitCode = 1; });
-module.exports = { main };
+module.exports = { main, smoke };

@@ -13,7 +13,7 @@ async function buildBrowserHtml(output, preferences = {}) {
   const bootstrap = 'window.markdownBrowser=' + scriptJson({
       document: output,
       position: preferences.position,
-      tocVisible: typeof preferences.tocVisible === 'boolean' ? preferences.tocVisible : true
+      tocVisible: preferences.tocVisible
     }) + ';\n';
   return viewerHtml({ hostBridge: bootstrap + bridge });
 }

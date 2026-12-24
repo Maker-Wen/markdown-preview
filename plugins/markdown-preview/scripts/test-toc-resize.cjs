@@ -230,7 +230,7 @@ const markdown = '# Resizable document\n\n' + Array.from({ length: 45 }, (_, ind
         await host.emulateMedia({ colorScheme: 'dark' });
         await frame.waitForFunction(() => document.documentElement.dataset.theme === 'dark');
         await waitWidth(frame, 425);
-        await frame.locator('#toggle-source').click();
+        await frame.locator('#view-read').click();
         await waitWidth(frame, 425);
         await frame.locator('#toggle-toc').click();
         await publish(frame, { ...update, name: 'another.md', resourceUri: 'codex-resource://another' });
@@ -311,7 +311,7 @@ const markdown = '# Resizable document\n\n' + Array.from({ length: 45 }, (_, ind
         await frame.locator('#toggle-source').click();
         assert.match(await frame.locator('#source .source-target').innerText(), /Section 43 /);
         assert.match(await current.innerText(), /Section 43 /);
-        await frame.locator('#toggle-source').click();
+        await frame.locator('#view-read').click();
         assert.match(await current.innerText(), /Section 43 /);
         await host.mouse.move(980, 580);
         await host.mouse.wheel(0, -450);

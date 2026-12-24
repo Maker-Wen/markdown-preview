@@ -10,6 +10,7 @@ const cheerio = require(require.resolve('cheerio', { paths: [path.dirname(crossn
 const build = utility.getCrossnoteBuildDirectory();
 const notebooks = new Map();
 const renderContext = new AsyncLocalStorage();
+const lineBreak = /^<br[ \t]*\/?>$/i;
 const escape = value => String(value).replace(/[&<>"']/g, x => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[x]));
 const imageTypes = {
   '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg',
@@ -103,7 +104,7 @@ async function notebookFor(root) {
     mathRenderingOption: 'KaTeX', katexConfig: { trust: false, strict: 'warn' },
     mermaidConfig: { securityLevel: 'strict' },
     parserConfig: { onWillParseMarkdown: async text => {
-      const marker = renderContext.getStore();
+      const { marker } = renderContext.getStore();
       // Crossnote imports standalone images/wiki embeds as well as @import directives.
       // Hide imports everywhere, including HTML comments, until preprocessing has finished.
       return text.replace(/<!--(?=\s+@import\b)/g, '<' + marker + '!--')
@@ -117,9 +118,19 @@ async function notebookFor(root) {
   notebook.renderMarkdown = function (text, options) {
     // Restore our unique marker before Markdown parses code, entities, escapes or attributes.
     // The context belongs to this render, even when the cached notebook renders concurrently.
-    return renderMarkdown.call(this, text.replaceAll(renderContext.getStore(), ''), options);
+    return renderMarkdown.call(this, text.replaceAll(renderContext.getStore().marker, ''), options);
   };
   notebook.md.block.ruler.before('html_block', 'reader-details', detailsBlock);
+  // 单独一行的 br 也只占这一行，避免解析成 HTML 块并吞掉后面的 Markdown。
+  notebook.md.block.ruler.before('html_block', 'reader-break', (state, start, end, silent) => {
+    const offset = state.bMarks[start] + state.tShift[start];
+    if (state.src[offset] !== '<' || !lineBreak.test(state.src.slice(offset, state.eMarks[start]).trimEnd())) return false;
+    if (!silent) {
+      state.push('hardbreak', 'br', 0).map = [start, start + 1];
+      state.line = start + 1;
+    }
+    return true;
+  });
   notebook.md.renderer.rules.reader_details_open = (tokens, i) =>
     (tokens[i].meta.open ? '<details open>' : '<details>') +
     '<summary data-source-line="' + tokens[i].map[1] + '">' + escape(tokens[i].content) + '</summary>\n';
@@ -135,10 +146,13 @@ async function notebookFor(root) {
   notebook.md.core.ruler.push('readonly-fences', state => {
     for (const token of state.tokens) {
       if (token.type === 'fence' || token.type === 'colon_fence') {
-        const language = (token.info.trim().match(/^[a-zA-Z0-9_-]+/) || ['text'])[0];
+        const info = token.info.trim();
+        const label = info.match(/^[a-zA-Z0-9_+-][a-zA-Z0-9_+.#-]*(?=$|[\s{])/)?.[0];
+        const language = info.match(/^[a-zA-Z0-9_-]+/)?.[0] || 'text';
         // Use the parser's own location, never a source-line attribute from the file.
         const line = token.map[0] + 1;
         const options = language === 'mermaid' ? '' : 'code_block=true ';
+        if (label && options) renderContext.getStore().languages.set(line, label);
         token.info = `${language} {${options}data-source-line="${line}"}`;
       } else if (token.type === 'code_block') {
         token.attrSet('data-source-line', String(token.map[0] + 1));
@@ -148,6 +162,7 @@ async function notebookFor(root) {
   notebook.md.renderer.rules.html_block = (tokens, i) => /^<p data-source-line="\d+" class="empty-line final-line end-of-document" style="margin:0;"><\/p>\s*$/.test(tokens[i].content) ? '' : escape(tokens[i].content);
   notebook.md.renderer.rules.html_inline = (tokens, i) => {
     const html = tokens[i].content;
+    if (lineBreak.test(html)) return '<br>';
     if (/^<input type="checkbox" class="task-list-item-checkbox"(?: data-source-line="\d+")?\s*(?:checked)?>$/.test(html)) return html.replace('>', ' disabled>');
     return /^<\/?span>$/.test(html) ? html : escape(html);
   };
@@ -165,6 +180,33 @@ function hasExplicitId(line, id) {
     || field === 'id="' + id + '"' || field === "id='" + id + "'");
 }
 
+// 复用 Crossnote 已识别的文档头，字段和值都按纯文本显示。
+function prependMetadata($, config, markdown, marker) {
+  if (!markdown.startsWith('---') || !config || Array.isArray(config)) return;
+  const fields = Object.entries(config);
+  if (!fields.length) return;
+  const panel = $('<details class="reader-metadata"><summary data-source-line="1">文档信息</summary></details>');
+  const list = $('<dl></dl>');
+  if (fields.length <= 6) panel.attr('open', '');
+  const clean = text => String(text).replaceAll(marker, '');
+  try {
+    for (const [key, value] of fields) {
+      const simpleList = Array.isArray(value) && value.length && value.every(item => typeof item === 'string');
+      const label = simpleList ? value.join(', ') : typeof value === 'object' ? JSON.stringify(value) : value;
+      list.append($('<dt></dt>').text(clean(key)), $('<dd></dd>').text(clean(label)));
+    }
+    // 解析器会把语法错误包装成单个 error 字段。
+    if (fields.length !== 1 || !/^\w*Error:/.test(config.error)) panel.append(list);
+  } catch {
+    // 递归引用等无法序列化的值也保留原文。
+  }
+  if (!panel.children('dl').length) {
+    const raw = markdown.slice(markdown.indexOf('\n') + 1, markdown.indexOf('\n---')).trimEnd();
+    panel.append($('<div></div>').text(raw));
+  }
+  $.root().prepend(panel);
+}
+
 async function render(file, text) {
   const root = path.dirname(file);
   const notebook = await notebookFor(root);
@@ -175,11 +217,17 @@ async function render(file, text) {
   let marker = '\u2063'.repeat(16);
   while (text.includes(marker) || decodedText.includes(marker)) marker += marker;
   // Crossnote treats an empty string as a request to reread its file.
-  const result = await renderContext.run(marker, () => engine.parseMD(text === '' ? '\n' : text, {
+  const markdown = text.replace(/^\uFEFF(?=---\r?\n)/, '');
+  const languages = new Map();
+  const result = await renderContext.run({ marker, languages }, () => engine.parseMD(markdown || '\n', {
     isForPreview: true, useRelativeFilePath: false,
     hideFrontMatter: false, runAllCodeChunks: false, triggeredBySave: false, vscodePreviewPanel: {} }));
   // Front matter tables can bypass renderMarkdown.
   const $ = cheerio.load(result.html.replaceAll(marker, ''), {}, false);
+  for (const pre of $('pre[data-role="codeBlock"]').toArray()) {
+    const label = languages.get(Number(pre.attribs['data-source-line']));
+    if (label) $(pre).attr('data-reader-language', label);
+  }
   for (const img of $('img').toArray()) {
     const src = $(img).attr('src') || '';
     try {
@@ -261,6 +309,7 @@ async function render(file, text) {
       .attr('data-level', heading.tagName.slice(1)).text($(heading).text()));
     $(heading).append('<button type="button" class="copy-heading" aria-label="复制标题链接" title="复制标题链接（Markdown）"></button>');
   }
+  prependMetadata($, result.yamlConfig, markdown, marker);
   return { html: $.html(), toc: toc.children().length ? $.html(toc) : '' };
 }
 
@@ -278,7 +327,8 @@ async function viewerHtml({ hostBridge: suppliedBridge } = {}) {
   const css = (await Promise.all(styles.map(file => fs.readFile(path.join(build, file), 'utf8')))).join('\n') + katex;
   const mermaid = await fs.readFile(path.join(build, 'dependencies/mermaid/mermaid.min.js'), 'utf8');
   const hostBridge = suppliedBridge ?? await fs.readFile(path.join(__dirname, '../assets/host-bridge.js'), 'utf8');
-  const parts = ['navigation', 'reading-location', 'code-copy', 'heading-copy', 'image-viewer', 'table-headers', 'draft', 'reader'];
+  const parts = ['outline', 'navigation', 'reading-location', 'code-copy', 'reader-copy', 'find',
+    'image-viewer', 'table-headers', 'draft', 'reader'];
   const reader = (await Promise.all(parts.map(name =>
     fs.readFile(path.join(__dirname, '../assets/' + name + '.js'), 'utf8')))).join('\n');
   const appearance = await fs.readFile(path.join(__dirname, '../assets/appearance.js'), 'utf8');

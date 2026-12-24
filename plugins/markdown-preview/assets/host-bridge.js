@@ -85,8 +85,9 @@
   window.markdownHost = {
     // Bind future inputs before reading the initial value. Each page connects once;
     // pagehide pauses document watches, but must keep receiving host inputs.
-    connect(onDocument, appearanceListener, onDraftReady) {
+    connect(onDocument, appearanceListener, onDraftReady, onFind) {
       onAppearance = appearanceListener;
+      let findEnabled = false;
       function documentFromGlobals(globals) {
         // Partial notifications must not restore an older initial host output.
         if (!globals || (!Object.hasOwn(globals, 'toolOutput')
@@ -107,9 +108,10 @@
       window.addEventListener('message', event => {
         const data = event.data;
         if (event.source !== window.parent || !isObject(data)
-          || data.jsonrpc !== '2.0' || Object.hasOwn(data, 'id')
-          || data.method !== 'ui/notifications/host-context-changed') return;
-        updateHostContext(data.params);
+          || data.jsonrpc !== '2.0' || Object.hasOwn(data, 'id')) return;
+        if (data.method === 'ui/notifications/host-context-changed') updateHostContext(data.params);
+        if (findEnabled && data.method === 'ui/notifications/openai/find'
+          && ['open', 'next', 'previous'].includes(data.params?.command)) onFind(data.params.command);
       });
       // 原生批注可独立使用。草稿能力稍后就绪时，复用同一组操作和事件监听。
       const draft = {};
@@ -119,6 +121,11 @@
         onDraftReady?.(draft);
       }
       onCapabilities = capabilities => {
+        if (onFind && isObject(capabilities?.experimental?.['openai/find'])) {
+          // 注册失败时，工具栏和页面自己的快捷键仍可用。
+          findEnabled = true;
+          request('ui/openai/find', { enabled: true }).catch(() => { findEnabled = false; });
+        }
         if (!isObject(capabilities?.experimental?.['openai/message'])) return;
         if (isObject(capabilities.message?.text)) {
           draft.text = (text, title) => addToDraft({ type: 'text', text }, title);

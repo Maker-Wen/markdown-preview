@@ -146,7 +146,7 @@ const { render, viewerHtml } = require('./render.cjs');
         assert.equal(await injected.locator('#name').textContent(), next.name);
         assert.equal(await injected.locator('#source').textContent(), nextText);
         assert.equal(await injected.locator('#source').isVisible(), true);
-        await injected.locator('#toggle-source').click();
+        await injected.locator('#view-read').click();
         await injected.getByRole('link', { name: 'External', exact: true }).click();
         assert.deepEqual(await injected.evaluate(() => window.__openedLinks), ['https://example.com/reader-interface']);
         assert.equal(await injected.locator('#error').isVisible(), false);
@@ -174,7 +174,7 @@ const { render, viewerHtml } = require('./render.cjs');
     await page.screenshot({ path: path.join(directory, 'desktop-top.png') });
     await check('TOC navigates to final section', async () => {
       assert.deepEqual(await page.locator('header button:visible').evaluateAll(nodes => nodes.map(node => node.id)),
-        ['toggle-toc', 'toggle-source', 'open-browser']);
+        ['toggle-toc', 'view-read', 'toggle-source', 'toggle-search', 'copy-all', 'open-browser']);
       const link = page.locator('#toc a').filter({ hasText: '后续阅读' });
       await link.click();
       await page.waitForFunction(() => {
@@ -193,17 +193,18 @@ const { render, viewerHtml } = require('./render.cjs');
     await page.screenshot({ path: path.join(directory, 'desktop-math.png') });
     await check('Source toggle preserves exact Markdown', async () => {
       assert.deepEqual(await page.locator('header button:visible').evaluateAll(nodes => nodes.map(node => node.id)),
-        ['toggle-toc', 'toggle-source', 'return-position', 'open-browser']);
-      assert.equal(await page.locator('#toggle-toc').innerText(), '目录');
-      assert.equal(await page.locator('#toggle-source').innerText(), '查看源码');
+        ['toggle-toc', 'view-read', 'toggle-source', 'return-position', 'toggle-search', 'copy-all', 'open-browser']);
+      assert.equal(await page.locator('#toggle-toc').getAttribute('aria-label'), '目录');
+      assert.equal(await page.locator('#toggle-source').innerText(), '源码');
       assert.equal(await page.locator('header #name').innerText(), output.name);
-      assert.equal(await page.locator('header #status, header [role=status]').count(), 0);
-      assert.equal(await page.locator('header button:not(#return-position) svg, #toggle-search, #open-folder, #document-search').count(), 0);
+      assert.equal(await page.locator('header #status, header [role=status]:visible').count(), 0);
+      assert.equal(await page.locator('header #toggle-source svg, #open-folder').count(), 0);
+      assert.equal(await page.getByRole('searchbox').isVisible(), false);
       await page.locator('#toggle-source').click();
       assert.equal(await page.locator('#source').textContent(), text);
       assert.equal(await page.locator('#source').isVisible(), true);
       assert.equal(await page.locator('#content').isVisible(), false);
-      await page.locator('#toggle-source').click();
+      await page.locator('#view-read').click();
       assert.equal(await page.locator('#content').isVisible(), true);
     });
     await check('System theme changes update colors and rerender diagram', async () => {
@@ -245,7 +246,7 @@ const { render, viewerHtml } = require('./render.cjs');
       try {
         await setSystemTheme(page, 'light');
         assert.equal(await page.locator('#source').textContent(), text);
-      } finally { await page.locator('#toggle-source').click(); }
+      } finally { await page.locator('#view-read').click(); }
       await page.waitForFunction(previous => {
         const svg = document.querySelector('#content .mermaid svg'), node = svg?.querySelector('.node rect');
         return svg?.viewBox.baseVal.width > 100 && node && getComputedStyle(node).fill !== previous;
@@ -384,7 +385,7 @@ const { render, viewerHtml } = require('./render.cjs');
         assert.equal(await page.locator('pre#source').textContent(), collisionText);
         assert.equal(await page.locator('pre#source').isVisible(), true);
         assert.equal(await page.locator('article#content').isVisible(), false);
-      } finally { await page.locator('#toggle-source').click(); }
+      } finally { await page.locator('#view-read').click(); }
       await page.locator('#toc a').filter({ hasText: 'detail' }).click();
       assert.equal(await page.locator('article#content').isVisible(), true);
       assert.equal(await page.evaluate(() => window.__markdown_script_executed), undefined);
@@ -461,7 +462,7 @@ const { render, viewerHtml } = require('./render.cjs');
         return { realSvgRendered: true, completionHeld: true, sourceModeAndNewScrollPreserved: true };
       } finally {
         await diagrams.restore();
-        if (await page.locator('#source').isVisible()) await page.locator('#toggle-source').click();
+        if (await page.locator('#source').isVisible()) await page.locator('#view-read').click();
       }
     });
     await check('Old diagram success and failure cannot alter a newer document', async () => {
@@ -535,7 +536,7 @@ const { render, viewerHtml } = require('./render.cjs');
         assert.equal(await page.locator('#content').innerText(), '');
         await page.locator('#toggle-source').click();
         assert.equal(await page.locator('#source').textContent(), empty);
-        await page.locator('#toggle-source').click();
+        await page.locator('#view-read').click();
       }
       await event(page, { toolResponseMetadata: {}, toolOutput: output });
       await page.locator('#content .mermaid svg').waitFor();
@@ -576,14 +577,14 @@ const { render, viewerHtml } = require('./render.cjs');
         const markers = await preview.locator('#content li').evaluateAll(items =>
           items.map(item => getComputedStyle(item).listStyleType));
         assert.deepEqual(markers, ['none', 'disc', 'decimal', 'none']);
-        const table = preview.locator('#content table');
+        const table = preview.locator('#content .reader-table');
         for (const width of [960, 420]) {
           await preview.setViewportSize({ width, height: 900 });
           const grid = await table.evaluate(el => ({
             overflow: el.scrollWidth - el.clientWidth,
             frame: getComputedStyle(el).borderStyle,
-            fitsRows: el.clientWidth === el.rows[0].offsetWidth,
-            columns: [...el.rows].every(row => [...row.cells].slice(1)
+            fitsRows: el.clientWidth === el.querySelector('tr').offsetWidth,
+            columns: [...el.querySelectorAll('tr')].every(row => [...row.cells].slice(1)
               .every(cell => getComputedStyle(cell).borderInlineStartStyle === 'solid')),
             rows: [...el.querySelectorAll('tbody td')].every(cell => getComputedStyle(cell).borderTopStyle === 'solid')
           }));
@@ -648,7 +649,7 @@ const { render, viewerHtml } = require('./render.cjs');
         await toggle.click();
         assert.equal(await preview.locator('.source-target').textContent(), '## 阅读位置\r\n');
         assert.ok(Math.abs(await top(line('## 阅读位置')) - 20) < 1);
-        await toggle.click();
+        await preview.locator('#view-read').click();
         assert.equal(await scroll(), before);
         const code = preview.locator('#content pre');
         const row = await code.evaluate(pre => {
@@ -660,20 +661,20 @@ const { render, viewerHtml } = require('./render.cjs');
         const original = await scroll();
         await toggle.click();
         assert.equal(await preview.locator('.source-target').textContent(), 'run(24);\r\n');
-        await toggle.click();
+        await preview.locator('#view-read').click();
         assert.equal(await scroll(), original);
         await toggle.click();
         await scrollTo(line('run(47)'));
-        await toggle.click();
+        await preview.locator('#view-read').click();
         assert.ok(Math.abs(await top(code) + row.padding + row.lineHeight * 47 - 20) < 1);
         await toggle.click();
         await scrollTo(line('## 隐藏章节'));
-        await toggle.click();
+        await preview.locator('#view-read').click();
         assert.equal(await preview.locator('details').evaluate(el => el.open), false);
         assert.ok(Math.abs(await top(preview.locator('summary')) - 20) < 1);
         await toggle.click();
         await scrollTo(line('## 后续章节'));
-        await toggle.click();
+        await preview.locator('#view-read').click();
         assert.ok(Math.abs(await top(preview.locator('h2').last()) - 20) < 1);
         assert.equal(await preview.locator('#source').textContent(), text);
         return { exactReturn: true, followsCodeLine: true, closedBlockStaysClosed: true };
@@ -681,7 +682,7 @@ const { render, viewerHtml } = require('./render.cjs');
     });
     await check('Copy leaves code visible during horizontal scrolling and handles denied clipboard access', async () => {
       const value = 'const text = "<demo> & a fairly long first line here";\n\tlog(text);\n';
-      const text = '~~~js\n' + value + '~~~\n\n~~~\nshort\n' + 'wide'.repeat(40) + '\n~~~\n\n' + 'tail\n\n'.repeat(24);
+      const text = '~~~\n' + value + '~~~\n\n~~~\nshort\n' + 'wide'.repeat(40) + '\n~~~\n\n' + 'tail\n\n'.repeat(24);
       const preview = await context.newPage();
       try {
         await preview.setContent(bootstrap({ ...output, text, bytes: text.length, ...await render(file, text) }));
@@ -757,7 +758,7 @@ const { render, viewerHtml } = require('./render.cjs');
           assert.equal(copied.text, sourceText.slice(start, end)); assert.equal(copied.handled, true);
         }
       }
-      await page.locator('#toggle-source').click();
+      await page.locator('#view-read').click();
       const outsideHandled = await page.evaluate(() => {
         const range = document.createRange(); range.selectNodeContents(document.getElementById('content'));
         const selection = getSelection(); selection.removeAllRanges(); selection.addRange(range);
@@ -995,7 +996,7 @@ const { render, viewerHtml } = require('./render.cjs');
     // about:blank cannot provide localStorage. Serve only these two virtual pages
     // through Playwright, so persistence uses a real origin without any server.
     const preferenceOrigin = 'https://markdown-preview.test';
-    const preferenceText = '# Preference document\n\nPREFERENCE_DOCUMENT_READABLE\n\n## Section\n';
+    const preferenceText = '# Preference document\n\nPREFERENCE_DOCUMENT_READABLE\n\n## Section\n\n' + 'Long document.\n\n'.repeat(36);
     const preferenceOutput = { name: 'preference-a.md', resourceUri: 'codex-resource://preference-a', text: preferenceText,
       bytes: Buffer.byteLength(preferenceText), ...await render(file, preferenceText) };
     const preferencePages = new Map([

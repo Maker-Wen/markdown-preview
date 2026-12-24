@@ -30,8 +30,10 @@ after(async () => {
   if (directory) await fs.rm(directory, { recursive: true, force: true });
 });
 
-async function reader(t, hostCapabilities = capabilities, markdown = text, { initialization = 'ready', annotations = false } = {}) {
-  const context = await browser.newContext({ viewport: { width: 320, height: 480 }, offline: true });
+async function reader(t, hostCapabilities = capabilities, markdown = text, {
+  initialization = 'ready', annotations = false, viewport = { width: 320, height: 480 }
+} = {}) {
+  const context = await browser.newContext({ viewport, offline: true });
   if (annotations) await context.addInitScript(() => {
     window.requests = [];
     document.oai = { annotation: {
@@ -110,6 +112,41 @@ const selectText = locator => locator.evaluate(node => {
   range.selectNodeContents(node);
   getSelection().removeAllRanges();
   getSelection().addRange(range);
+});
+
+test('仅向声明查找能力的宿主注册，接收前后查找命令时不创建批注或草稿', async t => {
+  const host = { experimental: { 'openai/find': {} } };
+  const { page, frame, action, messages } = await reader(t, host, text + '\n选中内容\n', { annotations: true });
+  const notify = (page, command) => page.evaluate(command => {
+    document.querySelector('iframe').contentWindow.postMessage({
+      jsonrpc: '2.0', method: 'ui/notifications/openai/find', params: { command }
+    }, '*');
+  }, command);
+  const registration = [{ method: 'ui/openai/find', params: { enabled: true } }];
+  await page.waitForFunction(() => window.messages.length, null, { timeout: 1500 });
+  assert.deepEqual(await messages(), registration);
+  await frame.evaluate(() => window.postMessage({
+    jsonrpc: '2.0', method: 'ui/notifications/openai/find', params: { command: 'open' }
+  }, '*'));
+  await notify(page, 'unknown');
+  await frame.evaluate(() => new Promise(requestAnimationFrame));
+  assert.equal(await frame.getByRole('searchbox').isVisible(), false);
+  await notify(page, 'open');
+  await frame.getByRole('searchbox').fill('选中内容');
+  await notify(page, 'next');
+  await frame.getByText('2 / 2', { exact: true }).waitFor();
+  await notify(page, 'previous');
+  await frame.getByText('1 / 2', { exact: true }).waitFor();
+  assert.equal(await action.isVisible(), false);
+  assert.deepEqual(await frame.evaluate(() => window.requests), []);
+  assert.deepEqual(await messages(), registration);
+  const legacy = await reader(t);
+  await notify(legacy.page, 'open');
+  await legacy.frame.evaluate(() => new Promise(requestAnimationFrame));
+  assert.equal(await legacy.frame.getByRole('searchbox').isVisible(), false);
+  await legacy.frame.getByRole('button', { name: '全文搜索' }).click();
+  assert.ok(await legacy.frame.getByRole('searchbox').isVisible());
+  assert.deepEqual(await legacy.messages(), []);
 });
 
 test('Native comments receive the selected passage directly and never double-attach it to the draft', async t => {
@@ -279,6 +316,23 @@ test('Late draft support picks up the existing selection without submitting it',
   await action.click();
   await frame.getByText('已添加到对话草稿').waitFor();
   assert.equal((await messages())[0].params.content[0].text, '选中内容');
+});
+
+test('从正文切到源码后，可以分别引用同一行的阅读文本和原始 Markdown', async t => {
+  const { frame, page, action, messages } = await reader(t, capabilities, '# 指南\r\n\r\n**选中内容**\r\n',
+    { viewport: { width: 1080, height: 660 } });
+  await selectText(frame.locator('#content strong'));
+  await action.waitFor();
+  await action.click();
+  await frame.getByText('已添加到对话草稿').waitFor();
+  await frame.getByRole('button', { name: '查看源码' }).click();
+  await selectText(frame.locator('#source > :nth-child(3)'));
+  await action.waitFor();
+  await action.click();
+  await page.waitForFunction(() => window.messages.length === 2);
+  const references = (await messages()).map(message => message.params.content[0]);
+  assert.deepEqual(references.map(item => item.text), ['选中内容', '**选中内容**\r\n']);
+  assert.ok(references.every(item => item._meta['openai/title'] === 'guide.md · 第 3 行'));
 });
 
 test('A source selection keeps the exact Markdown, indentation and line endings across lines', async t => {

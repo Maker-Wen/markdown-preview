@@ -44,18 +44,20 @@ NPM_CONFIG_ENGINE_STRICT=true npm run setup --prefix plugins/markdown-preview
 | `runtime/renderer/` | 锁定的 Crossnote 渲染依赖 |
 | `assets/viewer.html` | 阅读页结构与 reader 初始化 |
 | `assets/reader.js` | 当前文档接收、展示、监听重连、页面暂停与恢复，以及目录、主题和源码交互 |
-| `assets/navigation.js` | 当前章节跟踪、跳转提示、阅读与源码位置对应 |
-| `assets/reading-location.js` | 用行摘要、代码块摘要与段内偏移定位原文，供页内返回、换窗阅读和浏览器刷新使用 |
-| `assets/heading-copy.js` | 页内 Markdown 标题链接及手动复制回退 |
+| `assets/navigation.js` | 当前章节跟踪、跳转提示、切换正文和源码时的阅读位置恢复 |
+| `assets/outline.js` | 目录分层、分支开合、标题筛选和保存后的开合恢复 |
+| `assets/reading-location.js` | 保存时按内容和出现顺序找回正文。页内返回和换窗阅读使用行摘要、代码块摘要与段内偏移。表格和代码块的横向位置、手动折行选择只在当前页面内恢复 |
+| `assets/reader-copy.js` | 整份 Markdown 和页内标题链接的复制、受限时的手动复制 |
+| `assets/find.js` | 按正文或源码查找，维护命中范围、高亮、计数与前后跳转 |
 | `assets/draft.js` | 正文、源码和本地图片的批注目标、直接添加到草稿的操作与反馈 |
 | `assets/image-viewer.js` | 本地图片和 Mermaid 图表的缩放、拖动与键盘操作 |
-| `assets/table-headers.js` | 长表格表头吸顶、宽表首列固定和横向滚动时的列宽对齐 |
-| `assets/code-copy.js` | 代码块原始宽度测量、折行选择、按钮避让和复制回退 |
+| `assets/table-headers.js` | 原生表格的表头吸顶、首列固定和末列对齐。`.reader-table` 负责横滚，搜索和保存定位使用它的可见范围 |
+| `assets/code-copy.js` | 测量代码原始行宽，供顶层代码块扩宽、折行选择和按钮避让使用，处理复制回退 |
 | `assets/appearance.js` | 宿主样式验证与应用、字体回退、宿主及系统主题选择 |
 | `assets/host-bridge.js` | MCP Apps 通信、原生批注、草稿能力协商、文件及外部链接打开请求 |
 | `scripts/test-mcp.cjs`、`scripts/test-browser.cjs` | 服务和浏览器回归测试 |
-| `scripts/test-reader-tools.cjs` | 阅读位置、跳转返回、标题链接、图片缩放、固定表头与首列、代码折行和触屏回归测试 |
-| `scripts/test-draft.cjs` | 用模拟宿主检查文字和图片批注、直接添加到草稿、拒绝重试和跨文档切换 |
+| `scripts/test-reader-tools.cjs` | 目录筛选和折叠、视图切换、文档信息、搜索与复制、阅读位置、跳转返回、图片缩放、表格排版与滚动、代码与触屏回归测试 |
+| `scripts/test-draft.cjs` | 用模拟宿主检查正文和源码的文字选区、图片批注、直接添加到草稿、拒绝重试和跨文档切换 |
 | `scripts/test-host-styles.cjs` | 真实 iframe 模拟宿主的字体、配色、主题及回退集成验证 |
 | `scripts/test-watch.cjs`、`scripts/test-live-preview.cjs` | 文件监听与真实文件保存至页面更新的回归测试 |
 | `scripts/test-browser-launch.cjs`、`scripts/test-browser-preview.cjs`、`scripts/test-open-browser.cjs` | 默认浏览器启动、HTTP 服务及按钮联动回归 |
@@ -106,12 +108,15 @@ PowerShell 远程安装器测试使用本地 ZIP 和网络夹具，需要 `pwsh`
 
 可用[三层报告](../plugins/markdown-preview/tests/fixtures/disclosures.md)复现。在插件目录执行 `npm test` 检查渲染与异常输入，`npm run test:styles` 检查图表重绘期间的滚动和静止阅读，`npm run test:open-browser` 在模拟宿主和本机 HTTP 页面检查交互、双窗口及保存刷新。
 
-阅读页每页调用一次同步接口 `connect(onDocument, onAppearance, onDraftReady)`，从返回值中读取适用的 `initialDocument`、`initialPosition`、`tocVisible`、`initialAppearance` 和 `surface` 字段。传入的目录设置优先于本地存储。是否提供 `openBrowser` 操作决定浏览器入口是否显示。
+阅读页每页调用一次同步接口 `connect(onDocument, onAppearance, onDraftReady, onFind)`，从返回值中读取适用的 `initialDocument`、`initialPosition`、`tocVisible`、`initialAppearance` 和 `surface` 字段。传入的目录设置优先于本地存储。两者均未指定时，根据窗口宽度、标题数量和滚动范围决定是否展开。自动判断不写入偏好，打开浏览器时也不传递由窗口尺寸推算的结果。是否提供 `openBrowser` 操作决定浏览器入口是否显示。
 
 - **Codex 内嵌预览** 先绑定通知再读取初始值，读取失败时将 `Error` 交给阅读页。MCP Apps 初始化异步进行，文档可以先显示。各项能力调用共用初始化结果，页面暂停期间仍接收文档和 `hostContext` 更新。
+- **全文搜索** 在页面本地使用文字范围和 CSS 自定义高亮，不改写正文或源码。宿主声明实验能力 `openai/find` 时，插件通过 `ui/openai/find` 注册，接收来自父窗口的 `ui/notifications/openai/find` 命令。模拟宿主覆盖 `open`、`next`、`previous` 和不支持该能力的情况。桌面客户端的快捷键分发仍需在实际宿主内验收。
 - **添加到对话** 可选回调 `onDraftReady` 先提供检测到的原生批注操作 `comment`。宿主协商成功后，仅在支持草稿及相应内容类型时补充 `text` 或 `image`。两次通知复用同一个对象，阅读页只绑定一次事件。仅支持普通消息的宿主不会启用直接添加。
 - **原生批注** 在点击时同步调用 [`document.oai.annotation.request`](https://learn.chatgpt.com/docs/annotations-extensibility#open-an-annotation-from-your-website)，传入当前选区的 `Range` 或可见的图片元素。返回 `accepted: true` 仅表示请求已受理，无法据此确认评论框已打开或评论已保存。插件不会补发 `ui/message`，也不会显示草稿添加成功。
 - **独立浏览器预览** 提供文档快照、初始位置、目录设置和 `browser` 标识，使用系统主题，不触发草稿回调。
+
+正文和源码共用一个滚动区域。切到源码时，阅读页根据渲染块对应的源码行号定位，代码块按折行前的逻辑行定位。切回正文时，如果源码没有滚动，阅读页会恢复原位置，否则会根据当前源码行定位。搜索只遍历当前视图。保存同一文件后，目录按完整的标题路径匹配分支，同级标题重复时清除有歧义的开合状态。
 
 重新打开文档时默认从顶部开始，指定有效的标题锚点时优先跳到标题。「在浏览器打开」通过可选的 `preferences.position` 传递滚动比例、行号、行摘要和段内位置。预览服务仅在第一次生成该会话的 HTML 时加入这个位置。浏览器会展开目标所在的折叠块。
 
@@ -143,7 +148,7 @@ Windows PowerShell：
 
 也可使用跨平台入口 `node scripts/install.cjs`。重跑同一命令可更新本地安装。
 
-安装器在临时目录准备源码和生产依赖，完成 MCP 自检后注册市场并安装插件。默认安装目录为 `~/.local/share/markdown-preview/marketplace`，安装后的 MCP 配置使用当前 Node.js 的绝对路径。
+安装器在临时目录准备源码和生产依赖，按 `mcp.json` 中的启动命令完成 MCP 自检后注册市场并安装插件。默认安装目录为 `~/.local/share/markdown-preview/marketplace`。Codex 不接受插件把本机绝对路径用作启动命令，因此安装器保留 `node`。请确保 Codex 能从 `PATH` 找到 Node.js。
 
 | 参数 | 用途 |
 | --- | --- |
