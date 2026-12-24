@@ -101,6 +101,18 @@ const { readRegularFile } = require('./files.cjs');
         'Image URL must resolve to the exact filename: ' + name);
     }
     assert.equal((await render(file, '')).html.trim(), '');
+    const breaks = cheerio.load((await render(realFile, [
+      '第一步<br>第二步<BR />完成', '', '<br/>', '**下一段**', '',
+      '| 操作 | 结果 |', '| --- | --- |', '| 打开<br />切换 | 保存<br/>刷新 |', '',
+      '原样 `<br>` 与 &lt;br&gt; 及 <br onclick="run()">', '', fence + 'html', '<br>', fence
+    ].join('\n'))).html);
+    assert.equal(breaks('p:first-child br').length, 2);
+    assert.equal(breaks('td br').length, 2);
+    assert.equal(breaks('br').length, 5);
+    assert.equal(breaks('strong').text(), '下一段');
+    assert.equal(breaks('p code').text(), '<br>');
+    assert.equal(breaks('pre code').text(), '<br>\n');
+    assert.match(breaks('p').last().text(), /与 <br> 及 <br onclick="run\(\)">/);
     const summary = '日志 **v1** & 1 < 2 <img src="escape.svg">';
     const folded = await render(realFile, [
       '<details>', '<summary>' + summary + '</summary>', '',
@@ -270,6 +282,27 @@ const { readRegularFile } = require('./files.cjs');
     assert.deepEqual(headingToc('a').toArray().map(node => headingToc(node).attr('href')), ['#import', '#literal']);
     const frontMatter = await render(file, '---\nexample: |\n  @import "../outside.md"\n  ![[../outside.md]]\n---\n\n# front matter');
     assert.doesNotMatch(frontMatter.html, /OUTSIDE_MARKDOWN_SENTINEL|\u2063/);
+    assert.match(cheerio.load(frontMatter.html)('dd').text(), /@import "\.\.\/outside.md"\n!\[\[\.\.\/outside.md\]\]/);
+    const info = await render(file, [
+      '\uFEFF---', 'name: 文档试读', 'tags: [Markdown, QA]', 'published: false', 'count: 0',
+      'author: {name: 小林}', 'description: "<img src=x onerror=run()><br>"', '---', '', '# 试读 {#trial}'
+    ].join('\r\n'));
+    const fields = cheerio.load(info.html);
+    assert.equal(fields('details[open] summary').text(), '文档信息');
+    assert.deepEqual(fields('dt').toArray().map(key => fields(key).text()),
+      ['name', 'tags', 'published', 'count', 'author', 'description']);
+    assert.deepEqual(fields('dd').toArray().map(value => fields(value).text()),
+      ['文档试读', 'Markdown, QA', 'false', '0', '{"name":"小林"}', '<img src=x onerror=run()><br>']);
+    assert.equal(fields('img,br').length, 0);
+    assert.equal(fields('h1[data-reader-fixed-id]').attr('data-source-line'), '10');
+    assert.equal(cheerio.load(info.toc)('a').text().trim(), '试读');
+    assert.equal(cheerio.load((await render(file, '---\ntitle: 只有文档头\n---')).html)('dd').text(), '只有文档头');
+    assert.equal(cheerio.load((await render(file, '# 发布\n\n---\n\n正文')).html)('details').length, 0);
+    for (const source of ['title: [', 'title: &x [*x]']) {
+      const invalid = cheerio.load((await render(file, '---\n' + source + '\n---\n# 后文')).html);
+      assert.equal(invalid('h1').text().trim(), '后文');
+      assert.ok(invalid('details').text().includes(source));
+    }
     for (const [kind, character] of [
       ['raw', '\u2063'], ['decimal entity', '&#8291;'], ['hex entity', '&#x2063;']
     ]) {

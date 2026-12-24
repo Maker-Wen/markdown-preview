@@ -48,7 +48,7 @@
         surface: 'browser',
         initialDocument,
         initialPosition: position ? { ...position, reveal: true } : reload,
-        tocVisible: tocVisible ?? true
+        tocVisible
       };
     },
     saveReloadPosition(documentKey, position) {

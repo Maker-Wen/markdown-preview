@@ -250,9 +250,11 @@ const markdown = (title, marker) => '# ' + title + '\n\n' + marker + '\n\n'
         '# 指南\n\n[前往附录](#附录)\n\n' + '前文\n\n'.repeat(30) + '## 附录\n\n' + '后文\n\n'.repeat(20));
       const toolbar = reader => reader.locator('body > header').evaluate(header => ({
         height: header.offsetHeight,
-        buttons: [...header.querySelectorAll('button:not(#open-browser):not([hidden])')].map(button => {
+        buttons: [...header.querySelectorAll('[role=group] > button:not(#open-browser)')].filter(button => button.checkVisibility()).map(button => {
           const { x, y, width, height } = button.getBoundingClientRect();
-          return { label: button.innerText.trim(), x, y, width, height, radius: getComputedStyle(button).borderRadius };
+          const tools = button.closest('[aria-label="阅读工具"]');
+          const inset = tools ? tools.getBoundingClientRect().left : 0;
+          return { label: button.ariaLabel || button.innerText.trim(), x: x - inset, y, width, height, radius: getComputedStyle(button).borderRadius };
         }),
       }));
       await withViewer(document, {}, async ({ host, frame, session }) => {
@@ -271,7 +273,8 @@ const markdown = (title, marker) => '# ' + title + '\n\n' + marker + '\n\n'
             const jumped = await toolbar(page);
             assert.deepEqual(jumped, await toolbar(frame));
             assert.equal(jumped.height, before.height);
-            assert.deepEqual(jumped.buttons.map(button => button.label), ['目录', '查看源码', '返回原处']);
+            assert.deepEqual(jumped.buttons.map(button => button.label), ['目录', '查看正文', '查看源码',
+              '返回原处', '全文搜索', '复制全文']);
             for (const reader of [frame, page]) await reader.getByRole('button', { name: '返回原处' }).click();
             assert.deepEqual(await toolbar(page), before);
           }
@@ -285,7 +288,7 @@ const markdown = (title, marker) => '# ' + title + '\n\n' + marker + '\n\n'
       await withViewer(document, {}, async ({ host, frame, session }) => {
         const geometry = () => frame.evaluate(() => Object.fromEntries([
           ['header', 'body > header'], ['title', '#name'], ['actions', '.reader-actions'],
-          ['toc', '#toggle-toc'], ['source', '#toggle-source'], ['button', '#open-browser'], ['main', '#main'],
+          ['toc', '#toggle-toc'], ['read', '#view-read'], ['source', '#toggle-source'], ['button', '#open-browser'], ['main', '#main'],
         ].map(([name, selector]) => {
           const { x, y, width, height } = document.querySelector(selector).getBoundingClientRect();
           return [name, { x, y, width, height }];
@@ -295,14 +298,14 @@ const markdown = (title, marker) => '# ' + title + '\n\n' + marker + '\n\n'
         await frame.evaluate(() => document.fonts.ready);
         for (const width of [960, 621, 280, viewportWidth]) {
           await host.setViewportSize({ width, height: 900 });
-          const { header, toc, source, button } = await geometry();
+          const { header, toc, read, source, button } = await geometry();
           assert.equal(toc.y, source.y);
           assert.equal(source.y, button.y);
           const rightInset = header.width - (button.x + button.width);
           assert.ok(toc.x <= 12 && Math.abs(toc.x - rightInset) < 1,
             'Reading controls and browser action should sit at opposite edges');
-          const gap = source.x - (toc.x + toc.width);
-          assert.ok(gap >= 0 && gap < button.x - (source.x + source.width),
+          const gap = read.x - (toc.x + toc.width);
+          assert.ok(gap >= 0 && gap <= 8 && source.x >= read.x + read.width && button.x >= source.x + source.width,
             'Source should stay next to the table of contents');
         }
         const before = await geometry();
@@ -415,6 +418,7 @@ const markdown = (title, marker) => '# ' + title + '\n\n' + marker + '\n\n'
         assert.equal(await body.isVisible(), true);
         await summary.press('Space');
         assert.equal(await body.isVisible(), false);
+        if (!await reader.locator('aside').isVisible()) await reader.locator('#toggle-toc').click();
         await reader.locator('#toc a').filter({ hasText: '日志末尾' }).click();
         assert.equal(await reader.locator('#content details h2').isVisible(), true);
         assert.equal(await reader.locator('#source').textContent(), text);
@@ -875,6 +879,74 @@ const markdown = (title, marker) => '# ' + title + '\n\n' + marker + '\n\n'
       return { hiddenChartsDeferred: true, reusedOnReopen: true, themeAndToc: true };
     });
 
+    await check('窄面板转入宽浏览器后重新判断目录，保存同时更新两边的搜索与复制内容', async () => {
+      const text = '---\nstatus: 草稿\n---\n\n# 流程\n\n第一步<br>第二步\n\n'
+        + '~~~sh\necho ok\n~~~\n\n' + '段落\n\n'.repeat(50) + '## 验收\n';
+      const document = await openDocument('reader-tools', text);
+      await withViewer(document, { viaMcp: true }, async ({ host, frame, session }) => {
+        await host.setViewportSize({ width: 720, height: 800 });
+        await frame.locator('aside').waitFor({ state: 'hidden', timeout });
+        await frame.getByRole('button', { name: '全文搜索' }).click();
+        await frame.getByRole('searchbox').fill('验收');
+        await frame.locator('#open-browser').click();
+        await waitForOpened(host, frame);
+        assert.equal(Object.hasOwn(session.calls.find(call => call.request.name === openTool).request.arguments.preferences,
+          'tocVisible'), false);
+        await withBrowserPage(session.urls[0], async ({ page }) => {
+          assert.ok(await page.locator('aside').isVisible());
+          assert.equal(await page.getByRole('searchbox').isVisible(), false);
+          await page.keyboard.press('Control+f');
+          await page.getByRole('searchbox').fill('验收');
+          for (const reader of [frame, page]) {
+            assert.equal(await reader.getByRole('search').getByRole('status').innerText(), '1 / 1');
+            assert.equal(await reader.locator('#content p br').count(), 1);
+            assert.equal(await reader.locator('.code-language').innerText(), 'sh');
+          }
+          const updated = text.replace('草稿', '已确认') + '\n验收通过。\n';
+          await fs.writeFile(document.file, updated);
+          for (const reader of [frame, page]) {
+            await reader.locator('dd').filter({ hasText: '已确认' }).waitFor({ timeout });
+            assert.equal(await reader.getByRole('search').getByRole('status').innerText(), '1 / 2');
+            await reader.evaluate(() => {
+              Object.defineProperty(navigator, 'clipboard', { value: { writeText: async value => { window.copied = value; } } });
+            });
+            await reader.getByRole('button', { name: '复制全文' }).click();
+            assert.equal(await reader.evaluate(() => window.copied), updated);
+          }
+        });
+      });
+      return { viaMcp: true, automaticToc: true, twoReaders: true };
+    });
+
+    await check('面板和浏览器查看源码时同步更新，切回正文后可用目录筛选定位表格', async () => {
+      const text = '# 阅读手册\n\n## 导航\n\n' + '章节示例\n\n'.repeat(35)
+        + '### 离线清单\n\n| 设备 | 操作 |\n| --- | --- |\n| 手机 | 下载 |\n\n' + '更多内容\n\n'.repeat(25);
+      const document = await openDocument('source-table', text);
+      const button = (reader, name) => reader.getByRole('button', { name }).first();
+      await withViewer(document, { viaMcp: true }, async ({ host, frame, session }) => {
+        await frame.locator('#open-browser').click();
+        await waitForOpened(host, frame);
+        await withBrowserPage(session.urls[0], async ({ page }) => {
+          for (const reader of [frame, page]) await button(reader, '查看源码').click();
+          await fs.writeFile(document.file, text.replace('下载', '下载完成'));
+          for (const reader of [frame, page]) {
+            await reader.locator('pre#source').filter({ hasText: '下载完成' }).waitFor({ timeout });
+            assert.ok(await reader.locator('article').isHidden());
+            await button(reader, '查看正文').click();
+            await reader.locator('article td').filter({ hasText: '下载完成' }).waitFor({ timeout });
+            await button(reader, '筛选目录').click();
+            await reader.getByRole('searchbox', { name: '筛选标题' }).fill('离线');
+            await reader.getByRole('link', { name: '离线清单' }).click();
+            const cell = reader.locator('article td').last();
+            assert.equal(await cell.innerText(), '下载完成');
+            assert.ok(await inView(cell));
+            assert.equal(await reader.getByRole('button', { name: /展开表格/ }).count(), 0);
+          }
+        });
+      });
+      return { viaMcp: true, sourceRefresh: true, tableNavigation: true };
+    });
+
     await check('The actual HTTP page renders formulas, diagrams, highlighted code, and navigable headings', async () => {
       const document = await openDocument('http-rendering', markdown('HTTP rendering title', 'HTTP_RENDERING'));
       await withViewer(document, {}, async ({ host, frame, session }) => {
@@ -901,7 +973,7 @@ const markdown = (title, marker) => '# ' + title + '\n\n' + marker + '\n\n'
           const scroll = await page.locator('main').evaluate(node => node.scrollTop);
           await page.locator('#toggle-source').click();
           assert.equal((await page.locator('#source .source-target').textContent()).trim(), '## Destination section');
-          await page.locator('#toggle-source').click();
+          await page.locator('#view-read').click();
           assert.equal(await page.locator('main').evaluate(node => node.scrollTop), scroll);
         });
       });

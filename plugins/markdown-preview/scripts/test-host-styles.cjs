@@ -46,6 +46,7 @@ const { render, viewerHtml } = require('./render.cjs');
     };
     return { theme: document.documentElement.dataset.theme, body: style('body'), heading: style('#content h1'),
       paragraph: style('#content p'), button: style('#toggle-source'), code: style('#content pre code'),
+      quote: style('#content blockquote'), header: style('#content th'), inline: style('#content td code'),
       source: style('pre#source'), errorVisible: !document.getElementById('error').hidden };
   });
   const diagramFill = frame => frame.locator('#content .mermaid svg .node rect').first()
@@ -111,8 +112,11 @@ const { render, viewerHtml } = require('./render.cjs');
         const styles = await appearance(app.frame);
         assert.equal(styles.body.background, 'rgb(23, 35, 56)');
         assert.equal(styles.body.color, 'rgb(218, 230, 243)');
+        assert.equal(styles.heading.color, styles.body.color);
+        assert.equal(styles.quote.color, 'rgb(173, 189, 211)');
+        assert.equal(styles.header.background, 'rgb(34, 49, 72)');
         for (const item of ['body', 'heading', 'paragraph', 'button']) assert.match(styles[item].font, /Host Test Sans/);
-        for (const item of ['code', 'source']) assert.match(styles[item].font, /Host Test Mono/);
+        for (const item of ['code', 'source', 'inline']) assert.match(styles[item].font, /Host Test Mono/);
         const fonts = await app.frame.evaluate(async () => {
           await document.fonts.ready;
           return [...document.fonts].filter(font => font.status === 'loaded').map(font => font.family);
@@ -128,7 +132,7 @@ const { render, viewerHtml } = require('./render.cjs');
         await settle(app.frame);
         assert.equal((await appearance(app.frame)).theme, 'dark');
         return { realHandshake: true, themeOverridesOppositeSystemPreference: true, embeddedFontsLoaded: true,
-          fontConsumers: ['body', 'heading', 'paragraph', 'button', 'code', 'source'], systemChangeKeepsHostTheme: true };
+          fontConsumers: ['body', 'heading', 'paragraph', 'button', 'code', 'source', 'inline'], systemChangeKeepsHostTheme: true };
       } finally { await app.close(); }
     });
 
@@ -256,7 +260,7 @@ const { render, viewerHtml } = require('./render.cjs');
         assert.equal(await app.frame.locator('#source').isVisible(), true);
         assert.equal(await app.frame.locator('#source').textContent(), text);
         assert.equal(await app.frame.locator('#error').isVisible(), false);
-        await app.frame.locator('#toggle-source').click();
+        await app.frame.locator('#view-read').click();
         await app.frame.locator('#content .mermaid svg').waitFor();
         return { initialDocumentAvailableWhileHandshakePending: true, initializationFailureKeepsSourceMode: true,
           noDocumentError: true, readingControlsUsable: true };
@@ -335,7 +339,7 @@ const { render, viewerHtml } = require('./render.cjs');
         assert.equal(await app.frame.locator('#content').isVisible(), false);
         assert.equal(await app.frame.locator('#source').textContent(), text);
         assert.ok(Math.abs(await app.frame.locator('#main').evaluate(node => node.scrollTop) - 230) < 2);
-        await app.frame.locator('#toggle-source').click();
+        await app.frame.locator('#view-read').click();
         await app.frame.locator('#content .mermaid svg').waitFor();
         return { realSvgRepainted: true, readingScrollPreserved: true, sourceModePreserved: true, exactCRLFSource: true };
       } finally { await app.close(); }
@@ -461,7 +465,7 @@ const { render, viewerHtml } = require('./render.cjs');
         assert.equal(await app.frame.evaluate(() => window.fontWaitReads), waits,
           'Hidden reading content must not wait on fonts or draw during source-mode resume');
         assert.ok(Math.abs(await app.frame.locator('#main').evaluate(node => node.scrollTop) - 230) < 2);
-        await app.frame.locator('#toggle-source').click();
+        await app.frame.locator('#view-read').click();
         await app.frame.locator('#content .mermaid svg').waitFor();
         assert.match(await app.frame.locator('#content .mermaid svg').textContent(), /LATEST_RESUMED_DIAGRAM/);
         assert.equal((await appearance(app.frame)).theme, 'dark');

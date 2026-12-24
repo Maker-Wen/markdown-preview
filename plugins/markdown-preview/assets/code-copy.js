@@ -56,13 +56,17 @@ window.createCodeCopy = function createCodeCopy(content, template) {
       const { first, longest } = metrics.get(box);
       const inset = 16;
       const copySpace = 36 + 9; // Copy button with right margin and text clearance.
-      const overflow = longest > 0 && (longest + 2 * inset > width || first + inset + copySpace > width);
+      const inlineActions = !pre.dataset.readerLanguage;
+      // 只传递代码原本需要的宽度，左右能借多少空间由正文栏决定。
+      const needed = Math.max(longest + 2 * inset, inlineActions ? first + inset + copySpace : 0);
+      const overflow = longest > 0 && needed > width;
       const wrap = overflow && (choices.get(pre.dataset.sourceLine)?.wrap ?? width <= 540);
-      return { overflow, wrap, gutter: overflow && !wrap && first + inset + copySpace + 32 > width };
+      return { needed, overflow, wrap, gutter: inlineActions && overflow && !wrap && first + inset + copySpace + 32 > width };
     });
     boxes.forEach((box, i) => {
       if (!sizes[i]) return;
-      const { overflow, wrap, gutter } = sizes[i];
+      const { needed, overflow, wrap, gutter } = sizes[i];
+      if (box.parentElement === content) box.style.setProperty('--code-width', Math.ceil(needed) + 'px');
       const toggle = box.querySelector('.wrap-code');
       toggle.hidden = !overflow;
       toggle.setAttribute('aria-pressed', String(wrap));
@@ -125,6 +129,12 @@ window.createCodeCopy = function createCodeCopy(content, template) {
     box.className = 'reader-code';
     pre.replaceWith(box);
     box.append(pre, template.content.cloneNode(true));
+    if (pre.dataset.readerLanguage) {
+      const label = document.createElement('span');
+      label.className = 'code-language';
+      label.textContent = label.title = pre.dataset.readerLanguage;
+      box.append(label);
+    }
     const code = pre.querySelector('code') || pre;
     const button = box.querySelector('.copy-code');
     const toggle = box.querySelector('.wrap-code');

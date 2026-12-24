@@ -147,12 +147,12 @@ const markdown = (title, marker) => '# ' + title + '\n\n' + marker + '\n\n## ' +
     assert.equal(await frame.locator('#source').textContent(), output.text);
     assert.equal(await frame.locator('#name').textContent(), output.name);
     assert.equal(await frame.locator('#content').innerHTML(), output.html);
-    // Only the reader knows which section is in view. Keep comparing the
-    // complete server outline independently of that single live attribute.
+    // 折叠控件和当前位置由阅读页添加，仍逐一比较服务端生成的链接、顺序和属性。
     await frame.locator('#toc a[aria-current="location"]').waitFor({ state: 'attached', timeout });
     const outline = await frame.locator('#toc').evaluate(toc => {
       const copy = toc.cloneNode(true);
       copy.querySelector('a[aria-current="location"]').removeAttribute('aria-current');
+      for (const row of copy.querySelectorAll('.toc-row')) row.replaceWith(row.querySelector('a'));
       return copy.innerHTML;
     });
     assert.equal(outline, output.toc);

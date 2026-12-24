@@ -58,10 +58,10 @@ window.createReadingLocation = function createReadingLocation({ main, content, s
   function resolve(saved, reveal = false) {
     if (Number.isInteger(saved.line) && Number.isFinite(saved.offset) && Number.isFinite(saved.fraction)) {
       const line = locate(saved);
-      const block = line && (source.hidden ? navigation.blockForLine(line, reveal) : { node: source.children[line - 1] });
+      const block = line && (content.hidden ? { node: source.children[line - 1] } : navigation.blockForLine(line, reveal));
       if (block) {
         // 已定位到折叠标题或代码块中的具体行时，不再叠加段内偏移。
-        if (source.hidden && Number(block.node.dataset.sourceLine) !== line) return block;
+        if (!content.hidden && Number(block.node.dataset.sourceLine) !== line) return block;
         // A pinned heading near the end of a tall window may otherwise
         // land below the viewport when reopened in a shorter one.
         const gap = -saved.offset > main.clientHeight - 48 ? 20 : Math.max(0, -saved.offset);

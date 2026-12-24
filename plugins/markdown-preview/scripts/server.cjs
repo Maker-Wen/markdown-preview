@@ -92,7 +92,7 @@ server.registerTool('markdown_preview_open_browser', {
   inputSchema: {
     file: z.object({ name: z.string().min(1), resourceUri: z.string().startsWith('codex-resource://') }),
     preferences: z.object({
-      tocVisible: z.boolean(),
+      tocVisible: z.boolean().optional(),
       position: z.object({
         ratio: z.number().min(0).max(1),
         line: z.int().positive().optional(),
@@ -100,7 +100,7 @@ server.registerTool('markdown_preview_open_browser', {
         offset: z.number().nonpositive().optional(),
         fraction: z.number().min(0).max(1).optional()
       }).optional()
-    }).default({ tocVisible: true })
+    }).default({})
   },
   outputSchema: { url: z.string() },
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
