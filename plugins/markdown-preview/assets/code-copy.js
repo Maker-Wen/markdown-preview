@@ -2,7 +2,7 @@
 
 window.createCodeCopy = function createCodeCopy(content, template) {
   const metrics = new WeakMap();
-  const choices = new Map();
+  const choices = new WeakMap();
 
   // Browsers allow wrapping between the hyphens in "--format". Keep a
   // switch together whether or not Prism recognized it as a parameter.
@@ -56,13 +56,17 @@ window.createCodeCopy = function createCodeCopy(content, template) {
       const { first, longest } = metrics.get(box);
       const inset = 16;
       const copySpace = 36 + 9; // Copy button with right margin and text clearance.
-      const overflow = longest > 0 && (longest + 2 * inset > width || first + inset + copySpace > width);
-      const wrap = overflow && (choices.get(pre.dataset.sourceLine)?.wrap ?? width <= 540);
-      return { overflow, wrap, gutter: overflow && !wrap && first + inset + copySpace + 32 > width };
+      const inlineActions = !pre.dataset.readerLanguage;
+      // 只传递代码原本需要的宽度，左右能借多少空间由正文栏决定。
+      const needed = Math.max(longest + 2 * inset, inlineActions ? first + inset + copySpace : 0);
+      const overflow = longest > 0 && needed > width;
+      const wrap = overflow && (choices.get(pre) ?? width <= 540);
+      return { needed, overflow, wrap, gutter: inlineActions && overflow && !wrap && first + inset + copySpace + 32 > width };
     });
     boxes.forEach((box, i) => {
       if (!sizes[i]) return;
-      const { overflow, wrap, gutter } = sizes[i];
+      const { needed, overflow, wrap, gutter } = sizes[i];
+      if (box.parentElement === content) box.style.setProperty('--code-width', Math.ceil(needed) + 'px');
       const toggle = box.querySelector('.wrap-code');
       toggle.hidden = !overflow;
       toggle.setAttribute('aria-pressed', String(wrap));
@@ -125,13 +129,17 @@ window.createCodeCopy = function createCodeCopy(content, template) {
     box.className = 'reader-code';
     pre.replaceWith(box);
     box.append(pre, template.content.cloneNode(true));
+    if (pre.dataset.readerLanguage) {
+      const label = document.createElement('span');
+      label.className = 'code-language';
+      label.textContent = label.title = pre.dataset.readerLanguage;
+      box.append(label);
+    }
     const code = pre.querySelector('code') || pre;
     const button = box.querySelector('.copy-code');
     const toggle = box.querySelector('.wrap-code');
-    const line = pre.dataset.sourceLine;
-    if (choices.get(line)?.text !== code.textContent) choices.delete(line);
     toggle.addEventListener('click', () => {
-      choices.set(line, { wrap: !box.hasAttribute('data-wrapped'), text: code.textContent });
+      choices.set(pre, !box.hasAttribute('data-wrapped'));
       pre.scrollLeft = 0;
       layout([box]);
     });
@@ -152,12 +160,15 @@ window.createCodeCopy = function createCodeCopy(content, template) {
     return box;
   }
 
-  function refresh(sameFile) {
+  function refresh(blockStates) {
     observer.disconnect();
-    if (!sameFile) choices.clear();
+    for (const [block, state] of blockStates) {
+      if (state.wrap !== undefined) choices.set(block, state.wrap);
+    }
     // Establish the final block heights before restoring a reading position.
     layout(Array.from(content.querySelectorAll('pre'), decorate));
   }
 
-  return { refresh, remeasure, layout: () => layout([...content.querySelectorAll('.reader-code')]) };
+  return { refresh, remeasure, choice: pre => choices.get(pre),
+    layout: () => layout([...content.querySelectorAll('.reader-code')]) };
 };

@@ -37,6 +37,6 @@ codex plugin add markdown-preview@markdown-preview-marketplace
 
 ## 分发信息
 
-版本：`0.1.0+marketplace.7ea435077baca8a4` · [源码与文档](https://github.com/Maker-Wen/markdown-preview/tree/67eedf01f65e24aabff8c2e3e1ac911ceada2e7f)
+版本：`0.1.0+marketplace.b2a8a4c5e93416e6` · [源码与文档](https://github.com/Maker-Wen/markdown-preview/tree/15e71302e51170af2cb45825456a7bd9eb237a6b)
 
 由 [yomori](https://github.com/Maker-Wen) 维护。市场包包含运行依赖和上游许可证材料。
