@@ -8,6 +8,6 @@
     "node": ">=22.12.0"
   },
   "dependencies": {
-    "crossnote": "0.9.47"
+    "crossnote": "0.9.51"
   }
 }
